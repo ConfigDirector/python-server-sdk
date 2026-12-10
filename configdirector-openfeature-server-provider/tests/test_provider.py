@@ -600,8 +600,12 @@ class TestLifecycle:
     ) -> None:
         server = serve(config("greeting", "string", "hello"))
         ready = RecordedEvents(ProviderEvent.PROVIDER_READY)
+        changes = RecordedEvents(ProviderEvent.PROVIDER_CONFIGURATION_CHANGED)
 
-        api.set_provider_and_wait(provide(server))
+        api.set_provider_and_wait(provide(server, mode="streaming"))
+        wait_for(lambda: len(ready) > 0)
+        server.push(config("greeting", "string", "hello again"))
+        wait_for(lambda: len(changes) == 2)
 
         assert len(ready) == 1
 
