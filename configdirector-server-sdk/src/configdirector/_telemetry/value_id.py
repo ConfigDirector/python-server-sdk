@@ -14,7 +14,7 @@ _BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
 
 def generate_value_id(value: str) -> str:
-    digest = hashlib.sha256(value.encode("utf-8")).digest()[:_DIGEST_BYTES]
+    digest = hashlib.sha384(value.encode("utf-8")).digest()[:_DIGEST_BYTES]
     return _to_base62(int.from_bytes(digest, "big"))
 
 

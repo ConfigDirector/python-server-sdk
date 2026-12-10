@@ -13,10 +13,10 @@ class TestGenerateValueId:
         [
             # Taken from the JavaScript SDK's suite: every SDK has to agree on these, or the same
             # config value would be counted as two different ones in the dashboard.
-            ("hello", "1MoOW7eqAPjhZeoELVwO9G"),
-            ("world", "2Cg0gndCS8p6nDE5aa6LcI"),
-            ("42", "3VWjGpOwynZPh07ivDC56c"),
-            ("", "6ve2WrOl3mnciB6WIL2fIa"),
+            ("hello", "2jbLiz7aDmQcrA8EuwSGIV"),
+            ("world", "510G6Y2s0lTVeSansn7khQ"),
+            ("42", "4MWzvhfJy9K7HJY1IKHSl4"),
+            ("", "1iyAr03mEvQQNyxDk93bYY"),
         ],
     )
     def test_matches_the_other_sdks(self, value: str, expected: str) -> None:

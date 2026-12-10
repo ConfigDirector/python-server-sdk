@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- The provider now computes the IDs it reports to ConfigDirector for in-code default values with
+  SHA-384 instead of SHA-256. ConfigDirector resolves IDs reported under either algorithm, so nothing
+  changes in what you call or in the values served. The change is in `configdirector-server-sdk`,
+  which this release will require.
+
 ## [1.8.2] - 2026-11-22
 
 ### Fixed
