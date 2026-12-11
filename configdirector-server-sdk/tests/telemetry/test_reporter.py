@@ -299,8 +299,16 @@ class TestPayload:
             report(
                 event(),
                 invalid_contexts=[
-                    InvalidContextEntry(start_time=START, end_time=END, count=3, kind_sample="Tenant"),
-                    InvalidContextEntry(start_time=START, end_time=END, count=5, kind_sample=None),
+                    InvalidContextEntry(
+                        start_time=START,
+                        end_time=END,
+                        count=3,
+                        reason="invalid-context-kind",
+                        kind_sample="Tenant",
+                    ),
+                    InvalidContextEntry(
+                        start_time=START, end_time=END, count=5, reason="invalid-context-kind"
+                    ),
                 ],
             )
         )
@@ -317,6 +325,36 @@ class TestPayload:
                 "endTime": "2026-01-01T00:01:00.000Z",
                 "count": 5,
                 "event": {"reason": "invalid-context-kind"},
+            },
+        ]
+
+    def test_sends_the_invalid_context_submissions_over_a_size_limit_with_their_reason(
+        self, reporter: HttpEventReporter, http: StubHttp
+    ) -> None:
+        reporter.report(
+            report(
+                event(),
+                invalid_contexts=[
+                    InvalidContextEntry(
+                        start_time=START, end_time=END, count=2, reason="identifier-too-long"
+                    ),
+                    InvalidContextEntry(start_time=START, end_time=END, count=1, reason="traits-too-large"),
+                ],
+            )
+        )
+
+        assert http.payload["aggregatedEvents"]["invalidContext"] == [
+            {
+                "startTime": "2026-01-01T00:00:00.500Z",
+                "endTime": "2026-01-01T00:01:00.000Z",
+                "count": 2,
+                "event": {"reason": "identifier-too-long"},
+            },
+            {
+                "startTime": "2026-01-01T00:00:00.500Z",
+                "endTime": "2026-01-01T00:01:00.000Z",
+                "count": 1,
+                "event": {"reason": "traits-too-large"},
             },
         ]
 
@@ -359,7 +397,13 @@ class TestEmptyReports:
         reporter.report(
             report(
                 invalid_contexts=[
-                    InvalidContextEntry(start_time=START, end_time=END, count=1, kind_sample="X")
+                    InvalidContextEntry(
+                        start_time=START,
+                        end_time=END,
+                        count=1,
+                        reason="invalid-context-kind",
+                        kind_sample="X",
+                    )
                 ]
             )
         )

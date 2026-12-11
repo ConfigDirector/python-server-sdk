@@ -45,6 +45,10 @@ class FakeReporter:
             (entry.kind_sample, entry.count) for report in self.reports for entry in report.invalid_contexts
         ]
 
+    @property
+    def invalid_context_reasons_with_counts(self) -> list[tuple[str, int]]:
+        return [(entry.reason, entry.count) for report in self.reports for entry in report.invalid_contexts]
+
 
 @pytest.fixture
 def reporter() -> FakeReporter:
@@ -276,6 +280,119 @@ class TestContexts:
 
         assert reporter.reports[0].dropped_contexts == 5
         assert len(reporter.reports[0].contexts) == 30
+
+
+def traits_of_json_bytes(byte_count: int) -> dict[str, str]:
+    return {"note": "a" * (byte_count - len('{"note":""}'))}
+
+
+class TestContextsOverTheSizeLimits:
+    def test_captures_a_context_at_the_identifier_name_and_traits_limits_whole(
+        self, collector: TelemetryCollector, reporter: FakeReporter
+    ) -> None:
+        context = Context(id="i" * 256, name="n" * 256, traits=traits_of_json_bytes(65_536))
+        record(collector, context=context)
+
+        collector.flush()
+
+        assert reporter.reports[0].contexts == [context]
+        assert reporter.invalid_context_reasons_with_counts == []
+
+    def test_leaves_out_a_257_character_identifier_and_counts_identifier_too_long_once_per_evaluation(
+        self, collector: TelemetryCollector, reporter: FakeReporter
+    ) -> None:
+        identifier = "i" * 257
+        record(collector, context=Context(id=identifier))
+        record(collector, context=Context(id=identifier))
+
+        collector.flush()
+
+        assert reporter.contexts == []
+        assert reporter.reports[0].dropped_contexts == 0
+        assert reporter.invalid_context_reasons_with_counts == [("identifier-too-long", 2)]
+        assert reporter.events == [("my-config", 2)]
+        evaluated = reporter.reports[0].evaluations[0].event
+        assert (evaluated.context_id, evaluated.context_kind) == (identifier, "user")
+
+    def test_leaves_a_context_with_a_name_of_257_characters_out_and_records_name_too_long(
+        self, collector: TelemetryCollector, reporter: FakeReporter
+    ) -> None:
+        record(collector, context=Context(id="42", name="n" * 257))
+
+        collector.flush()
+
+        assert reporter.contexts == []
+        assert reporter.invalid_context_reasons_with_counts == [("name-too-long", 1)]
+        assert reporter.reports[0].evaluations[0].event.context_id == "42"
+
+    def test_leaves_a_context_with_traits_of_65_537_bytes_of_json_out_and_records_traits_too_large(
+        self, collector: TelemetryCollector, reporter: FakeReporter
+    ) -> None:
+        record(collector, context=Context(id="42", traits=traits_of_json_bytes(65_537)))
+
+        collector.flush()
+
+        assert reporter.contexts == []
+        assert reporter.invalid_context_reasons_with_counts == [("traits-too-large", 1)]
+        assert reporter.reports[0].evaluations[0].event.context_id == "42"
+
+    def test_records_identifier_too_long_for_a_context_over_the_identifier_and_the_traits_limits(
+        self, collector: TelemetryCollector, reporter: FakeReporter
+    ) -> None:
+        record(collector, context=Context(id="i" * 257, traits=traits_of_json_bytes(65_537)))
+
+        collector.flush()
+
+        assert reporter.invalid_context_reasons_with_counts == [("identifier-too-long", 1)]
+
+    def test_measures_the_traits_in_utf8_bytes(
+        self, collector: TelemetryCollector, reporter: FakeReporter
+    ) -> None:
+        traits_of_22_011_characters_and_66_011_bytes = {"note": "あ" * 22_000}
+        record(collector, context=Context(id="42", traits=traits_of_22_011_characters_and_66_011_bytes))
+
+        collector.flush()
+
+        assert reporter.contexts == []
+        assert reporter.invalid_context_reasons_with_counts == [("traits-too-large", 1)]
+
+    def test_measures_the_traits_as_the_report_writes_them_with_a_whole_float_as_1_0(
+        self, collector: TelemetryCollector, reporter: FakeReporter
+    ) -> None:
+        traits_written_in_65_540_bytes = {"scores": [1.0] * 16_382}
+        record(collector, context=Context(id="42", traits=traits_written_in_65_540_bytes))
+
+        collector.flush()
+
+        assert reporter.contexts == []
+        assert reporter.invalid_context_reasons_with_counts == [("traits-too-large", 1)]
+
+    def test_treats_traits_that_cannot_be_written_as_json_as_within_the_traits_limit(
+        self, collector: TelemetryCollector, reporter: FakeReporter
+    ) -> None:
+        context = Context(id="42", traits={"seen": object()})
+        record(collector, context=context)
+
+        collector.flush()
+
+        assert reporter.reports[0].contexts == [context]
+        assert reporter.invalid_context_reasons_with_counts == []
+
+    def test_a_flush_starts_the_counts_of_contexts_over_the_size_limits_over(
+        self, collector: TelemetryCollector, reporter: FakeReporter
+    ) -> None:
+        record(collector, context=Context(id="i" * 257))
+        collector.flush()
+
+        record(collector, context=Context(id="42", name="n" * 257))
+        collector.flush()
+
+        assert [
+            [(entry.reason, entry.count) for entry in report.invalid_contexts] for report in reporter.reports
+        ] == [
+            [("identifier-too-long", 1)],
+            [("name-too-long", 1)],
+        ]
 
 
 class TestInvalidContexts:

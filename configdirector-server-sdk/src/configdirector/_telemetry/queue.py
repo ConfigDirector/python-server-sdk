@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from ..types import Context
+from .context_size_limits import ContextSizeLimitReason
 from .events import EvaluatedConfigEvent
 from .tracked_events import (
     TRACKED_EVENTS_PER_BATCH,
@@ -38,6 +39,8 @@ InvalidContextRecording = Literal[
     "first-beyond-sample-limit",
     "beyond-sample-limit",
 ]
+
+_InvalidContextReason = Literal["invalid-context-kind", ContextSizeLimitReason]
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,13 +141,15 @@ class InvalidContextEntry:
     start_time: datetime
     end_time: datetime
     count: int
-    kind_sample: str | None
+    reason: _InvalidContextReason
+    kind_sample: str | None = None
 
 
 class InvalidContextSubmissions:
     def __init__(self) -> None:
         self._counts_by_kind_sample: dict[str, int] = {}
         self._count_beyond_sample_limit = 0
+        self._counts_by_size_limit: dict[ContextSizeLimitReason, int] = {}
         self._start_time: datetime | None = None
         self._lock = threading.Lock()
 
@@ -163,13 +168,23 @@ class InvalidContextSubmissions:
                 return "first-beyond-sample-limit"
             return "beyond-sample-limit"
 
+    def record_over_size_limit(self, reason: ContextSizeLimitReason) -> None:
+        with self._lock:
+            if self._start_time is None:
+                self._start_time = _now()
+            self._counts_by_size_limit[reason] = self._counts_by_size_limit.get(reason, 0) + 1
+
     def take_snapshot(self) -> list[InvalidContextEntry]:
         with self._lock:
             end_time = _now()
             start_time = self._start_time or end_time
             entries = [
                 InvalidContextEntry(
-                    start_time=start_time, end_time=end_time, count=count, kind_sample=kind_sample
+                    start_time=start_time,
+                    end_time=end_time,
+                    count=count,
+                    reason="invalid-context-kind",
+                    kind_sample=kind_sample,
                 )
                 for kind_sample, count in self._counts_by_kind_sample.items()
             ]
@@ -179,9 +194,13 @@ class InvalidContextSubmissions:
                         start_time=start_time,
                         end_time=end_time,
                         count=self._count_beyond_sample_limit,
-                        kind_sample=None,
+                        reason="invalid-context-kind",
                     )
                 )
+            entries.extend(
+                InvalidContextEntry(start_time=start_time, end_time=end_time, count=count, reason=reason)
+                for reason, count in self._counts_by_size_limit.items()
+            )
             self._reset()
             return entries
 
@@ -192,6 +211,7 @@ class InvalidContextSubmissions:
     def _reset(self) -> None:
         self._counts_by_kind_sample.clear()
         self._count_beyond_sample_limit = 0
+        self._counts_by_size_limit.clear()
         self._start_time = None
 
 

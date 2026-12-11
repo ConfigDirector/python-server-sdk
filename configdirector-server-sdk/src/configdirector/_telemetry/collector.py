@@ -10,6 +10,7 @@ from typing import Protocol
 from .._http import HttpClient
 from .._version import SdkIdentity
 from ..types import ConfigDirectorLogger, ConfigType, ConfigValue, Context, EvaluationReason
+from .context_size_limits import first_size_limit_passed_by
 from .events import EvaluatedConfigEvent
 from .queue import (
     ContextRegistry,
@@ -113,7 +114,6 @@ class TelemetryCollector:
         self._begin_with_unheld_locks()
         self._begin_reporting_on_the_interval()
 
-    # On the client's hot path, so this returns without doing any appreciable work.
     def record_evaluation(
         self,
         *,
@@ -136,7 +136,11 @@ class TelemetryCollector:
         # identifiable in what is reported.
         reported_context = reported_context_of(context)
         if context is not None and reported_context is not None:
-            self._contexts.add(*reported_context, context)
+            passed_size_limit = first_size_limit_passed_by(context)
+            if passed_size_limit is None:
+                self._contexts.add(*reported_context, context)
+            else:
+                self._invalid_contexts.record_over_size_limit(passed_size_limit)
         context_kind, context_id = reported_context or (None, None)
 
         self._events.push(

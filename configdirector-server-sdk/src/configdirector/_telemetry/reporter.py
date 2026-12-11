@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
@@ -13,6 +12,14 @@ from .._version import SdkIdentity
 from ..errors import ConfigDirectorConnectionError, ConfigDirectorValidationError
 from ..types import ConfigDirectorLogger, Context
 from .queue import AggregatedEvent, InvalidContextEntry
+from .report_json import to_report_json
+from .telemetry_report_size_limit import (
+    TELEMETRY_REPORT_SIZE_LIMIT_BYTES,
+    DroppedCounts,
+    TelemetryReportWithEntriesLeftOut,
+    WholeTelemetryReport,
+    bound_telemetry_report,
+)
 from .tracked_events import TrackedEventEntry, number_as_json
 
 __all__ = [
@@ -90,35 +97,34 @@ class HttpEventReporter:
         if report.is_empty:
             return ReporterResponse(success=True)
 
-        response = self._send(self._body(report))
+        response = self._send(self._bounded_body_of(report))
         if response.fatal:
             self._send_requests = False
         return response
 
-    def _body(self, report: EventReport) -> bytes:
-        tracked_events = ",".join(_tracked_event_to_json(entry) for entry in report.tracked_events)
-        discrete_events = _with_leading_member(
-            "trackedEvents",
-            f"[{tracked_events}]",
-            _to_json({"capturedContexts": [_context_to_wire(context) for context in report.contexts]}),
+    def _bounded_body_of(self, report: EventReport) -> bytes:
+        bounded = bound_telemetry_report(
+            report.evaluations,
+            report.contexts,
+            DroppedCounts(evaluations=report.dropped_evaluations, captured_contexts=report.dropped_contexts),
+            _EventReportWriter(report, server_sdk_key=self._server_sdk_key, meta_context=self._meta_context),
         )
-        return _with_leading_member(
-            "discreteEvents", discrete_events, _to_json(self._payload_without_discrete_events(report))
-        ).encode("utf-8", "replace")
-
-    def _payload_without_discrete_events(self, report: EventReport) -> dict[str, Any]:
-        return {
-            "serverSdkKey": self._server_sdk_key,
-            "metaContext": dict(self._meta_context),
-            "aggregatedEvents": {
-                "evaluatedConfig": [_aggregated_to_wire(event) for event in report.evaluations],
-                "invalidContext": [_invalid_context_to_wire(entry) for entry in report.invalid_contexts],
-            },
-            "droppedEvents": {
-                "evaluatedConfig": report.dropped_evaluations,
-                "capturedContexts": report.dropped_contexts,
-            },
-        }
+        match bounded:
+            case WholeTelemetryReport(body=body):
+                return body
+            case TelemetryReportWithEntriesLeftOut(
+                body=body,
+                evaluations_left_out=evaluations_left_out,
+                captured_contexts_left_out=captured_contexts_left_out,
+            ):
+                self._logger.warning(
+                    "[EventReporter] The telemetry report reached the telemetry report size limit of %s "
+                    "bytes. %s evaluations and %s captured contexts were not reported.",
+                    TELEMETRY_REPORT_SIZE_LIMIT_BYTES,
+                    evaluations_left_out,
+                    captured_contexts_left_out,
+                )
+                return body
 
     def _send(self, body: bytes) -> ReporterResponse:
         try:
@@ -155,6 +161,50 @@ class HttpEventReporter:
         return ReporterResponse(success=response.ok)
 
 
+class _EventReportWriter:
+    def __init__(self, report: EventReport, *, server_sdk_key: str, meta_context: Mapping[str, str]) -> None:
+        self._tracked_events_json = _json_array_of(
+            _tracked_event_to_json(entry) for entry in report.tracked_events
+        )
+        self._server_sdk_key_json = to_report_json(server_sdk_key)
+        self._meta_context_json = to_report_json(dict(meta_context))
+        self._invalid_contexts_json = to_report_json(
+            [_invalid_context_to_wire(entry) for entry in report.invalid_contexts]
+        )
+
+    def evaluation_json_of(self, evaluation: AggregatedEvent) -> str:
+        return to_report_json(_aggregated_to_wire(evaluation))
+
+    def captured_context_json_of(self, context: Context) -> str:
+        return to_report_json(_context_to_wire(context))
+
+    def body_holding(
+        self,
+        evaluations_json: Sequence[str],
+        captured_contexts_json: Sequence[str],
+        dropped: DroppedCounts,
+    ) -> str:
+        discrete_events_json = _json_object_of(
+            ("trackedEvents", self._tracked_events_json),
+            ("capturedContexts", _json_array_of(captured_contexts_json)),
+        )
+        aggregated_events_json = _json_object_of(
+            ("evaluatedConfig", _json_array_of(evaluations_json)),
+            ("invalidContext", self._invalid_contexts_json),
+        )
+        dropped_events_json = _json_object_of(
+            ("evaluatedConfig", to_report_json(dropped.evaluations)),
+            ("capturedContexts", to_report_json(dropped.captured_contexts)),
+        )
+        return _json_object_of(
+            ("discreteEvents", discrete_events_json),
+            ("serverSdkKey", self._server_sdk_key_json),
+            ("metaContext", self._meta_context_json),
+            ("aggregatedEvents", aggregated_events_json),
+            ("droppedEvents", dropped_events_json),
+        )
+
+
 def _stops_reporting(status: int | None) -> bool:
     return is_fatal_status(status) and status != _REPORT_TOO_LARGE_STATUS
 
@@ -169,7 +219,7 @@ def _aggregated_to_wire(aggregated: AggregatedEvent) -> dict[str, Any]:
 
 
 def _invalid_context_to_wire(entry: InvalidContextEntry) -> dict[str, Any]:
-    event: dict[str, Any] = {"reason": "invalid-context-kind"}
+    event: dict[str, Any] = {"reason": entry.reason}
     if entry.kind_sample is not None:
         event["kindSample"] = entry.kind_sample
     return {
@@ -201,14 +251,19 @@ def _tracked_event_to_json(entry: TrackedEventEntry) -> str:
         wire["details"] = entry.details
     value_as_json = number_as_json(entry.value)
     return (
-        _to_json(wire)
+        to_report_json(wire)
         if value_as_json is None
-        else _with_leading_member("value", value_as_json, _to_json(wire))
+        else _with_leading_member("value", value_as_json, to_report_json(wire))
     )
 
 
-def _to_json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+def _json_object_of(*members_json: tuple[str, str]) -> str:
+    members = ",".join(f"{to_report_json(name)}:{value_json}" for name, value_json in members_json)
+    return f"{{{members}}}"
+
+
+def _json_array_of(items_json: Iterable[str]) -> str:
+    return f"[{','.join(items_json)}]"
 
 
 def _with_leading_member(name: str, value_as_json: str, json_object: str) -> str:
