@@ -20,6 +20,8 @@ __all__ = [
 # Values longer than this are reported by ID rather than inline, to keep telemetry payloads small.
 CONFIG_VALUE_MAX_LENGTH = 500
 
+_BYTES_PER_UTF16_CODE_UNIT = 2
+
 
 # The name reported for the type a caller asked a config to be returned as. Each SDK reports the
 # name its own language uses, so this is str/int/dict where the JavaScript SDK reports
@@ -49,7 +51,7 @@ class TelemetryValue:
             return cls(value=render_value(value, config_type), type="json")
 
         rendered = render_value(value, config_type)
-        if len(rendered) <= CONFIG_VALUE_MAX_LENGTH:
+        if _is_short_enough_to_report_as_text(rendered):
             return cls(value=rendered)
         return cls(value_id=value_id) if value_id is not None else cls(value=rendered)
 
@@ -59,7 +61,7 @@ class TelemetryValue:
     def compacted(self) -> TelemetryValue:
         if self.value_id is not None:
             return TelemetryValue(value_id=self.value_id)
-        if self.value and (self.type == "json" or len(self.value) > CONFIG_VALUE_MAX_LENGTH):
+        if self.value and (self.type == "json" or not _is_short_enough_to_report_as_text(self.value)):
             return TelemetryValue(value_id=generate_value_id(self.value))
         return TelemetryValue(value=self.value)
 
@@ -174,3 +176,13 @@ def _is_json(value: ConfigValue, config_type: ConfigType | None) -> bool:
     # An evaluation that found no config state has no declared type, so the value itself is all
     # there is to go on.
     return config_type == "json" or (config_type is None and isinstance(value, (dict, list)))
+
+
+def _is_short_enough_to_report_as_text(text: str) -> bool:
+    return (
+        len(text) <= CONFIG_VALUE_MAX_LENGTH and _length_in_utf16_code_units(text) <= CONFIG_VALUE_MAX_LENGTH
+    )
+
+
+def _length_in_utf16_code_units(text: str) -> int:
+    return len(text.encode("utf-16-le", "surrogatepass")) // _BYTES_PER_UTF16_CODE_UNIT

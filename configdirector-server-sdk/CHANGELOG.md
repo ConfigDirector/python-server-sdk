@@ -23,6 +23,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   with the context, and the report counts an invalid context submission with the reason, as
   ConfigDirector counted it on arrival until now.
 
+### Fixed
+
+- Telemetry now reports a value as its text only up to 500 UTF-16 code units, and by its value ID
+  beyond that, as the other ConfigDirector SDKs do. An emoji, or any other character outside the
+  Basic Multilingual Plane, counts as two code units, so a value that holds such characters can now
+  be reported by its value ID where it was reported as its text before. ConfigDirector then shows
+  the value the same way whichever SDK reported it. A value without such characters is reported as
+  before.
+
 ## [1.9.2] - 2026-11-22
 
 ### Fixed

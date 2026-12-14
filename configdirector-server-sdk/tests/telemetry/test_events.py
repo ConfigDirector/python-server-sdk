@@ -90,6 +90,13 @@ class TestTelemetryValue:
 
         assert TelemetryValue.of(long_value) == TelemetryValue(value=long_value)
 
+    def test_counts_a_lone_surrogate_as_one_utf16_code_unit(self) -> None:
+        lone_surrogates = chr(0xD800) * CONFIG_VALUE_MAX_LENGTH
+
+        assert TelemetryValue.of(lone_surrogates, value_id="server-id") == TelemetryValue(
+            value=lone_surrogates
+        )
+
 
 class TestTelemetryValueCompacted:
     def test_leaves_a_small_value_inline(self) -> None:

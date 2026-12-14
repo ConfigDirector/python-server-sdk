@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable, Iterator
+from typing import Any, cast
 
 import pytest
 
+from configdirector._http import HttpClient
 from configdirector._telemetry.collector import TelemetryCollector, TelemetryCollectorOptions
 from configdirector._telemetry.reporter import EventReport, ReporterResponse
 from configdirector._version import SdkIdentity
 from configdirector.types import Context
-from tests.helpers import RecordingLogger, wait_for
+from tests.helpers import RecordingLogger, StubHttp, wait_for
 
 # Long enough that the flush thread never fires on its own; tests that care about the interval
 # ask for a short one.
@@ -179,6 +181,63 @@ class TestRecording:
 
         assert reporter.reports[0].dropped_evaluations == 5
         assert len(reporter.reports[0].evaluations) == 70
+
+
+def first_evaluation_event_sent_to(http: StubHttp) -> Any:
+    return http.payload["aggregatedEvents"]["evaluatedConfig"][0]["event"]
+
+
+class TestTheInlineValueLimit:
+    @pytest.fixture
+    def http(self) -> StubHttp:
+        return StubHttp()
+
+    @pytest.fixture
+    def collector(self, make_collector: Factory, http: StubHttp) -> TelemetryCollector:
+        return make_collector(reporter=None, http=cast(HttpClient, http))
+
+    def test_reports_250_emoji_500_utf16_code_units_as_their_text(
+        self, collector: TelemetryCollector, http: StubHttp
+    ) -> None:
+        record(collector, default="😀" * 250)
+
+        collector.flush()
+
+        assert first_evaluation_event_sent_to(http)["defaultValue"] == {"value": "😀" * 250}
+
+    def test_reports_499_x_and_one_emoji_501_utf16_code_units_by_its_value_id(
+        self, collector: TelemetryCollector, http: StubHttp
+    ) -> None:
+        record(collector, default="x" * 499 + "😀")
+
+        collector.flush()
+
+        assert first_evaluation_event_sent_to(http)["defaultValue"] == {"valueId": "1vCVAH3XJ2eck5t7qIQbSE"}
+
+    def test_reports_a_served_value_of_499_x_and_one_emoji_by_the_value_id_sent_with_it(
+        self, collector: TelemetryCollector, http: StubHttp
+    ) -> None:
+        record(collector, value="x" * 499 + "😀", value_id="value-id-of-terms", config_type="string")
+
+        collector.flush()
+
+        assert first_evaluation_event_sent_to(http)["evaluatedValue"] == {"valueId": "value-id-of-terms"}
+
+    def test_reports_500_e_acute_as_their_text(self, collector: TelemetryCollector, http: StubHttp) -> None:
+        record(collector, default="é" * 500)
+
+        collector.flush()
+
+        assert first_evaluation_event_sent_to(http)["defaultValue"] == {"value": "é" * 500}
+
+    def test_reports_501_e_acute_by_their_value_id(
+        self, collector: TelemetryCollector, http: StubHttp
+    ) -> None:
+        record(collector, default="é" * 501)
+
+        collector.flush()
+
+        assert first_evaluation_event_sent_to(http)["defaultValue"] == {"valueId": "2blrIABrK4BOH6Wsh0Etpf"}
 
 
 class TestContexts:
