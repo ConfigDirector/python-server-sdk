@@ -21,6 +21,7 @@ from tests.forked_processes import (
     LinkToTheParentProcess,
     PublishingServer,
     ReceivedRequest,
+    evaluations_reported,
 )
 from tests.helpers import (
     NEVER,
@@ -99,15 +100,6 @@ def polling_every(interval: float) -> Callable[[TransportOptions], PollingTransp
 def reporting_every(interval: float) -> Callable[[TelemetryCollectorOptions], TelemetryCollector]:
     return lambda options: TelemetryCollector(
         replace(options, initial_flush_delay=interval, flush_interval=interval)
-    )
-
-
-def evaluations_reported(server: PublishingServer, config_key: str) -> int:
-    return sum(
-        entry["count"]
-        for report in server.requests_to(TELEMETRY_PATH)
-        for entry in report.body["aggregatedEvents"]["evaluatedConfig"]
-        if entry["event"]["key"] == config_key
     )
 
 
@@ -634,6 +626,35 @@ class TestTelemetryOfAForkedProcess:
 
         assert wait_for(lambda: evaluations_reported(server, "read-in-the-forked-process") == 1)
 
+    def test_an_evaluation_made_in_the_forked_process_is_reported_while_telemetry_of_the_parent_is_paused(
+        self, serve: Serve, close_at_teardown: CloseAtTeardown, fork: Fork
+    ) -> None:
+        server = serve("before the fork")
+        server.accepts_telemetry = False
+        logger = RecordingLogger()
+        client = close_at_teardown(
+            _ConfigDirectorClient(
+                "sdk-key",
+                connection=ConnectionOptions(url=server.url),
+                logger=logger,
+                telemetry_factory=reporting_every(0.02),
+            )
+        )
+        client.initialize()
+        client.get_value("read-before-the-fork", "in-code default value")
+        assert wait_for(
+            lambda: any("Telemetry is paused" in message for message in logger.messages("warning"))
+        )
+        server.accepts_telemetry = True
+
+        def read_a_config(link: LinkToTheParentProcess) -> None:
+            client.get_value("read-in-the-forked-process", "in-code default value")
+            link.wait_for_the_parent()
+
+        fork(read_a_config)
+
+        assert wait_for(lambda: evaluations_reported(server, "read-in-the-forked-process") == 1)
+
 
 class TestClientsWithNoConnectionToRestartInAForkedProcess:
     def test_a_client_that_was_never_initialized_opens_no_connection_and_logs_nothing(
@@ -699,43 +720,47 @@ class TestClientsWithNoConnectionToRestartInAForkedProcess:
 
             assert forked_process.next_report() == [[], "from the test"]
 
-    def test_a_streaming_client_that_was_refused_opens_no_stream(
+
+class TestAClientRejectedBeforeAFork:
+    def test_a_streaming_client_serves_the_values_once_its_key_is_accepted_in_the_forked_process(
         self, serve: Serve, close_at_teardown: CloseAtTeardown, fork: Fork
     ) -> None:
-        server = serve("before the fork")
+        server = serve("accepted after the fork")
         server.accepts_the_sdk_key = False
         client = close_at_teardown(create_client("sdk-key", connection=ConnectionOptions(url=server.url)))
         client.initialize()
-        threads = ThreadWatch()
+        ready_before_the_fork = client.is_ready
+        server.accepts_the_sdk_key = True
 
-        def report_threads(link: LinkToTheParentProcess) -> None:
-            link.report(sorted(threads.new_sdk_threads()))
-            link.wait_for_the_parent()
+        def wait_until_ready(link: LinkToTheParentProcess) -> None:
+            wait_for(lambda: client.is_ready)
+            link.report(greeting_served_by(client))
 
-        forked_process = fork(report_threads)
+        forked_process = fork(wait_until_ready)
 
-        assert forked_process.next_report() == ["configdirector-telemetry"]
-        assert wait_for(lambda: len(server.requests_to(STREAMING_PATH)) > 1, timeout=0.2) is False
+        assert ready_before_the_fork is False
+        assert forked_process.next_report() == "accepted after the fork"
 
-    def test_a_polling_client_that_was_refused_does_not_poll(
+    def test_a_polling_client_serves_the_values_once_its_key_is_accepted_in_the_forked_process(
         self, serve: Serve, close_at_teardown: CloseAtTeardown, fork: Fork
     ) -> None:
-        server = serve("before the fork")
+        server = serve("accepted after the fork")
         server.accepts_the_sdk_key = False
         client = close_at_teardown(
             create_client("sdk-key", connection=ConnectionOptions(url=server.url, mode="polling"))
         )
         client.initialize()
-        threads = ThreadWatch()
+        ready_before_the_fork = client.is_ready
+        server.accepts_the_sdk_key = True
 
-        def report_threads(link: LinkToTheParentProcess) -> None:
-            link.report(sorted(threads.new_sdk_threads()))
-            link.wait_for_the_parent()
+        def wait_until_ready(link: LinkToTheParentProcess) -> None:
+            wait_for(lambda: client.is_ready)
+            link.report(greeting_served_by(client))
 
-        forked_process = fork(report_threads)
+        forked_process = fork(wait_until_ready)
 
-        assert forked_process.next_report() == ["configdirector-telemetry"]
-        assert wait_for(lambda: len(server.requests_to(POLLING_PATH)) > 1, timeout=0.2) is False
+        assert ready_before_the_fork is False
+        assert forked_process.next_report() == "accepted after the fork"
 
 
 class _TransportThatCannotRestart(FakeTransport):

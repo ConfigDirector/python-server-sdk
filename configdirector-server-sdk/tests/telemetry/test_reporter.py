@@ -378,10 +378,10 @@ class TestEmptyReports:
     def test_does_not_send_a_report_with_nothing_in_it(
         self, reporter: HttpEventReporter, http: StubHttp
     ) -> None:
-        response = reporter.report(report())
+        outcome = reporter.report(report())
 
         assert http.calls == []
-        assert response.success is True
+        assert outcome == reporter_module.NothingToReport()
 
     def test_sends_a_report_that_holds_only_dropped_counts(
         self, reporter: HttpEventReporter, http: StubHttp
@@ -427,75 +427,96 @@ class TestEmptyReports:
 
 
 class TestFailures:
-    def test_a_successful_status_reports_success(self, reporter: HttpEventReporter, http: StubHttp) -> None:
+    def test_a_successful_status_means_the_report_was_accepted(
+        self, reporter: HttpEventReporter, http: StubHttp
+    ) -> None:
         http.status = 204
 
-        assert reporter.report(report(event())) == reporter_module.ReporterResponse(success=True)
+        assert reporter.report(report(event())) == reporter_module.ReportAccepted()
 
-    @pytest.mark.parametrize("status", [400, 401, 403, 404])
-    def test_a_client_error_is_fatal(
-        self, reporter: HttpEventReporter, http: StubHttp, status: int, logger: RecordingLogger
+    def test_a_400_rejects_the_report(self, reporter: HttpEventReporter, http: StubHttp) -> None:
+        http.status = 400
+
+        assert reporter.report(report(event())) == reporter_module.ReportRejected(status=400)
+
+    def test_a_401_rejects_the_report(self, reporter: HttpEventReporter, http: StubHttp) -> None:
+        http.status = 401
+
+        assert reporter.report(report(event())) == reporter_module.ReportRejected(status=401)
+
+    def test_a_404_rejects_the_report(self, reporter: HttpEventReporter, http: StubHttp) -> None:
+        http.status = 404
+
+        assert reporter.report(report(event())) == reporter_module.ReportRejected(status=404)
+
+    def test_leaves_the_warning_about_a_rejected_report_to_the_collector(
+        self, reporter: HttpEventReporter, http: StubHttp, logger: RecordingLogger
     ) -> None:
-        http.status = status
+        http.status = 401
 
-        response = reporter.report(report(event()))
+        reporter.report(report(event()))
 
-        assert response.success is False
-        assert response.fatal is True
-        assert any(str(status) in message for message in logger.messages("warning"))
+        assert logger.messages("warning") == []
+
+    def test_sends_the_next_report_after_a_rejected_one(
+        self, reporter: HttpEventReporter, http: StubHttp
+    ) -> None:
+        http.status = 401
+        reporter.report(report(event()))
+
+        http.status = 204
+        outcome = reporter.report(report(event()))
+
+        assert len(http.calls) == 2
+        assert outcome == reporter_module.ReportAccepted()
 
     def test_a_report_too_large_for_configdirector_is_discarded_with_a_warning_and_reporting_continues(
         self, reporter: HttpEventReporter, http: StubHttp, logger: RecordingLogger
     ) -> None:
         http.status = 413
 
-        response = reporter.report(report(event("too-large")))
+        outcome = reporter.report(report(event("too-large")))
         http.status = 204
         reporter.report(report(event("next")))
 
-        assert response.success is False
-        assert response.fatal is False
+        assert outcome == reporter_module.ReportFailedAnotherWay()
         assert any("413" in message for message in logger.messages("warning"))
         assert len(http.calls) == 2
 
     def test_a_rate_limit_is_worth_retrying(self, reporter: HttpEventReporter, http: StubHttp) -> None:
         http.status = 429
 
-        response = reporter.report(report(event()))
+        assert reporter.report(report(event())) == reporter_module.ReportFailedAnotherWay()
 
-        assert response.success is False
-        assert response.fatal is False
-
-    @pytest.mark.parametrize("status", [500, 502, 503])
-    def test_a_server_error_is_worth_retrying(
-        self, reporter: HttpEventReporter, http: StubHttp, status: int
+    def test_a_500_fails_the_report_without_rejecting_it(
+        self, reporter: HttpEventReporter, http: StubHttp
     ) -> None:
-        http.status = status
+        http.status = 500
 
-        response = reporter.report(report(event()))
+        assert reporter.report(report(event())) == reporter_module.ReportFailedAnotherWay()
 
-        assert response.success is False
-        assert response.fatal is False
+    def test_a_502_fails_the_report_without_rejecting_it(
+        self, reporter: HttpEventReporter, http: StubHttp
+    ) -> None:
+        http.status = 502
 
-    def test_stops_sending_after_a_fatal_response(self, reporter: HttpEventReporter, http: StubHttp) -> None:
-        http.status = 401
-        reporter.report(report(event()))
+        assert reporter.report(report(event())) == reporter_module.ReportFailedAnotherWay()
 
-        http.status = 204
-        response = reporter.report(report(event()))
+    def test_a_503_fails_the_report_without_rejecting_it(
+        self, reporter: HttpEventReporter, http: StubHttp
+    ) -> None:
+        http.status = 503
 
-        assert len(http.calls) == 1
-        assert response.fatal is True
+        assert reporter.report(report(event())) == reporter_module.ReportFailedAnotherWay()
 
     def test_a_connection_error_is_worth_retrying(
         self, reporter: HttpEventReporter, http: StubHttp, logger: RecordingLogger
     ) -> None:
         http.error = ConfigDirectorConnectionError("refused")
 
-        response = reporter.report(report(event()))
+        outcome = reporter.report(report(event()))
 
-        assert response.success is False
-        assert response.fatal is False
+        assert outcome == reporter_module.ReportFailedAnotherWay()
         assert any("Error attempting to send" in m for m in logger.messages("warning"))
 
     def test_an_unusable_url_is_fatal(
@@ -504,7 +525,7 @@ class TestFailures:
         # Every retry would fail identically, so there is no point making them.
         http.error = ConfigDirectorValidationError("no host")
 
-        response = reporter.report(report(event()))
+        outcome = reporter.report(report(event()))
 
-        assert response.fatal is True
+        assert outcome == reporter_module.TelemetryUrlUnusable()
         assert any("unusable" in m for m in logger.messages("warning"))

@@ -266,7 +266,7 @@ class _ConfigDirectorClient(ConfigDirectorClient):
 
         if not self.is_ready:
             details = (
-                "The client will continue to retry since there were no fatal errors detected. "
+                "The client will continue to retry. "
                 "Configs will return the default value until the connection succeeds."
                 if plan.mode == "streaming"
                 else "Since the client was configured without streaming, configs may not update "

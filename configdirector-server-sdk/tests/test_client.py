@@ -114,7 +114,21 @@ class TestInitialize:
 
         assert any("Timed out waiting for initialization" in m for m in logger.messages("warning"))
 
-    def test_an_unrecoverable_connection_error_is_logged_not_raised(
+    def test_warns_that_a_streaming_client_keeps_retrying_when_initialization_times_out(
+        self, build: ClientBuilder, transports: TransportRecorder
+    ) -> None:
+        transports.initial_bundle = None
+        logger = RecordingLogger()
+        client = build(SDK_KEY, logger=logger)
+
+        client.initialize(timeout=0.05)
+
+        assert logger.messages("warning") == [
+            "Timed out waiting for initialization after 0.05s. The client will continue to retry. "
+            "Configs will return the default value until the connection succeeds."
+        ]
+
+    def test_a_rejected_connection_is_logged_not_raised(
         self, build: ClientBuilder, transports: TransportRecorder
     ) -> None:
         transports.connect_error = ConfigDirectorConnectionError("Unauthorized", 401)

@@ -7,7 +7,8 @@ from typing import Any, Protocol
 
 from .._context_kind import effective_kind
 from .._http import HttpClient
-from .._transport.base import is_fatal_status, request_headers, resolve
+from .._transport.base import request_headers, resolve
+from .._transport.retry_of_a_failed_request import is_rejection_status
 from .._version import SdkIdentity
 from ..errors import ConfigDirectorConnectionError, ConfigDirectorValidationError
 from ..types import ConfigDirectorLogger, Context
@@ -27,7 +28,12 @@ __all__ = [
     "EventReport",
     "EventReporter",
     "HttpEventReporter",
-    "ReporterResponse",
+    "NothingToReport",
+    "ReportAccepted",
+    "ReportFailedAnotherWay",
+    "ReportRejected",
+    "TelemetryReportOutcome",
+    "TelemetryUrlUnusable",
 ]
 
 _PATH = "server/telemetry/v1"
@@ -59,15 +65,38 @@ class EventReport:
         )
 
 
-# The outcome of reporting a batch of events.
 @dataclass(frozen=True, slots=True)
-class ReporterResponse:
-    success: bool
-    fatal: bool = False
+class ReportAccepted:
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class NothingToReport:
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class ReportRejected:
+    status: int
+
+
+@dataclass(frozen=True, slots=True)
+class ReportFailedAnotherWay:
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class TelemetryUrlUnusable:
+    pass
+
+
+TelemetryReportOutcome = (
+    ReportAccepted | NothingToReport | ReportRejected | ReportFailedAnotherWay | TelemetryUrlUnusable
+)
 
 
 class EventReporter(Protocol):
-    def report(self, report: EventReport) -> ReporterResponse: ...
+    def report(self, report: EventReport) -> TelemetryReportOutcome: ...
 
 
 class HttpEventReporter:
@@ -89,18 +118,12 @@ class HttpEventReporter:
         self._url = resolve(base_url, _PATH)
         self._logger = logger
         self._timeout = timeout
-        self._send_requests = True
 
-    def report(self, report: EventReport) -> ReporterResponse:
-        if not self._send_requests:
-            return ReporterResponse(success=False, fatal=True)
+    def report(self, report: EventReport) -> TelemetryReportOutcome:
         if report.is_empty:
-            return ReporterResponse(success=True)
+            return NothingToReport()
 
-        response = self._send(self._bounded_body_of(report))
-        if response.fatal:
-            self._send_requests = False
-        return response
+        return self._send(self._bounded_body_of(report))
 
     def _bounded_body_of(self, report: EventReport) -> bytes:
         bounded = bound_telemetry_report(
@@ -126,7 +149,7 @@ class HttpEventReporter:
                 )
                 return body
 
-    def _send(self, body: bytes) -> ReporterResponse:
+    def _send(self, body: bytes) -> TelemetryReportOutcome:
         try:
             response = self._http.post(self._url, body, self._headers, self._timeout)
         except ConfigDirectorValidationError as error:
@@ -136,29 +159,24 @@ class HttpEventReporter:
                 self._url,
                 error,
             )
-            return ReporterResponse(success=False, fatal=True)
+            return TelemetryUrlUnusable()
         except ConfigDirectorConnectionError as error:
             self._logger.warning("[EventReporter] Error attempting to send telemetry data: %r", error)
-            return ReporterResponse(success=False)
+            return ReportFailedAnotherWay()
 
-        if _stops_reporting(response.status):
-            self._logger.warning(
-                "[EventReporter] Received a fatal status response (%s) from the telemetry "
-                "endpoint. No more telemetry data will be sent.",
-                response.status,
-            )
-            return ReporterResponse(success=False, fatal=True)
+        if _status_rejects_the_report(response.status):
+            return ReportRejected(status=response.status)
 
         if response.ok:
             self._logger.debug("[EventReporter] Telemetry report successfully sent.")
-        else:
-            self._logger.warning(
-                "[EventReporter] The telemetry endpoint responded with status %s. The events in "
-                "this report were discarded.",
-                response.status,
-            )
+            return ReportAccepted()
 
-        return ReporterResponse(success=response.ok)
+        self._logger.warning(
+            "[EventReporter] The telemetry endpoint responded with status %s. The events in "
+            "this report were discarded.",
+            response.status,
+        )
+        return ReportFailedAnotherWay()
 
 
 class _EventReportWriter:
@@ -205,8 +223,8 @@ class _EventReportWriter:
         )
 
 
-def _stops_reporting(status: int | None) -> bool:
-    return is_fatal_status(status) and status != _REPORT_TOO_LARGE_STATUS
+def _status_rejects_the_report(status: int) -> bool:
+    return is_rejection_status(status) and status != _REPORT_TOO_LARGE_STATUS
 
 
 def _aggregated_to_wire(aggregated: AggregatedEvent) -> dict[str, Any]:

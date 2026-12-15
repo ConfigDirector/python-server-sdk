@@ -30,7 +30,7 @@ from .queue import (
     InvalidContextSubmissions,
     aggregate,
 )
-from .reporter import EventReport, EventReporter, HttpEventReporter, ReporterResponse
+from .reporter import EventReport, EventReporter, HttpEventReporter
 from .tracked_events import (
     TRACKED_EVENT_WARNING_MESSAGES,
     TrackedEventAdmission,
@@ -61,7 +61,6 @@ __all__ = [
     "InvalidContextEntry",
     "InvalidContextRecording",
     "InvalidContextSubmissions",
-    "ReporterResponse",
     "TelemetryCollector",
     "TelemetryCollectorOptions",
     "TelemetryProtocol",

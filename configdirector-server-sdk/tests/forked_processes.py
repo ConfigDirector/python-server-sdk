@@ -48,6 +48,8 @@ class PublishingServer:
                     outer._stream(self, body["sessionId"])
                 elif self.path == POLLING_PATH:
                     outer._answer_poll(self, body.get("lastUpdateTimestamp"))
+                elif self.path == TELEMETRY_PATH and not outer.accepts_telemetry:
+                    outer._respond(self, 401, "Unauthorized")
                 else:
                     outer._respond(self, 204, "")
 
@@ -57,6 +59,7 @@ class PublishingServer:
         self.requests: list[ReceivedRequest] = []
         self.session_ids_of_ended_streams: list[str] = []
         self.accepts_the_sdk_key = True
+        self.accepts_telemetry = True
         self._publication_made = threading.Condition()
         self._greeting = greeting
         self._publication = 1
@@ -133,6 +136,15 @@ class PublishingServer:
             return
         finally:
             self.session_ids_of_ended_streams.append(session_id)
+
+
+def evaluations_reported(server: PublishingServer, config_key: str) -> int:
+    return sum(
+        entry["count"]
+        for report in server.requests_to(TELEMETRY_PATH)
+        for entry in report.body["aggregatedEvents"]["evaluatedConfig"]
+        if entry["event"]["key"] == config_key
+    )
 
 
 def _timestamp_of(publication: int) -> str:

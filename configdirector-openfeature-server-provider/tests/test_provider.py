@@ -3,12 +3,20 @@ from __future__ import annotations
 import contextlib
 import os
 import threading
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from configdirector import ConfigDirectorInitializationError, ConfigDirectorValidationError, Metadata
+from configdirector import (
+    ConfigDirectorClient,
+    ConfigDirectorInitializationError,
+    ConfigDirectorValidationError,
+    Metadata,
+)
+from configdirector._transport import StreamingTransport
+from configdirector._wrappers import create_wrapped_client
 from openfeature import api
 from openfeature.evaluation_context import EvaluationContext
 from openfeature.event import EventDetails, ProviderEvent, ProviderEventDetails
@@ -20,13 +28,16 @@ from openfeature.provider._registry import provider_registry
 from openfeature.track import TrackingEventDetails, TrackingValue
 
 from configdirector_openfeature import ConfigDirectorProvider, __version__
+from configdirector_openfeature import provider as provider_module
 from tests.conftest import OfflineProviderFactory, ProviderFactory, ServerFactory
 from tests.helpers import (
     POLLING_PATH,
     TELEMETRY_PATH,
+    ControlledClock,
     FakeConfigDirectorServer,
     ForkedProcess,
     config,
+    random_fraction_of_the_shortest_wait,
     rule,
     wait_for,
 )
@@ -38,6 +49,19 @@ READINESS_CHECK_THREAD = "configdirector-openfeature-readiness-check"
 
 def readiness_check_is_running() -> bool:
     return READINESS_CHECK_THREAD in [thread.name for thread in threading.enumerate()]
+
+
+def client_whose_stream_waits_on(clock: ControlledClock) -> Callable[..., ConfigDirectorClient]:
+    def create(*arguments: Any, **options: Any) -> ConfigDirectorClient:
+        return create_wrapped_client(
+            *arguments,
+            transport_factory=lambda transport_options: StreamingTransport(
+                transport_options, clock=clock, random_fraction=random_fraction_of_the_shortest_wait
+            ),
+            **options,
+        )
+
+    return create
 
 
 class RecordedEvents:
@@ -541,6 +565,28 @@ class TestLifecycle:
         assert failure.value.error_code == ErrorCode.PROVIDER_NOT_READY
         assert client.get_provider_status() == ProviderStatus.ERROR
         assert (details.value, details.error_code) == ("default", ErrorCode.PROVIDER_NOT_READY)
+
+    def test_reports_ready_once_configdirector_accepts_the_sdk_key_it_rejected(
+        self, serve: ServerFactory, provide: ProviderFactory, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        server = serve(config("greeting", "string", "hello"))
+        server.accepts_the_sdk_key = False
+        clock = ControlledClock()
+        monkeypatch.setattr(provider_module, "create_wrapped_client", client_whose_stream_waits_on(clock))
+        ready = RecordedEvents(ProviderEvent.PROVIDER_READY)
+        errors = RecordedEvents(ProviderEvent.PROVIDER_ERROR)
+        client = api.get_client()
+        with contextlib.suppress(ProviderNotReadyError):
+            api.set_provider_and_wait(provide(server, mode="streaming"))
+        clock.wait_until_asked_to_wait(times=1)
+        server.accepts_the_sdk_key = True
+
+        clock.advance(30.0)
+        wait_for(lambda: client.get_provider_status() == ProviderStatus.READY)
+
+        assert [event.error_code for event in errors.events] == [ErrorCode.PROVIDER_NOT_READY]
+        assert len(ready) == 1
+        assert client.get_string_value("greeting", "default") == "hello"
 
     def test_reports_ready_once_when_config_state_arrives_after_a_failed_initialization(
         self, serve: ServerFactory, provide: ProviderFactory

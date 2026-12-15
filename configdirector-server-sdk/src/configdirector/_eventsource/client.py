@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
+from .._clock import SYSTEM_CLOCK, Clock
 from ..errors import ConfigDirectorTypeError
 from ..types import ConfigDirectorLogger
 from .errors import StreamClosedError, ValueOutOfRangeError
@@ -61,8 +62,10 @@ class EventSourceClient:
         calculate_reconnect_delay: Callable[[ReconnectionState], float] | None = None,
         max_line_chars: int = DEFAULT_MAX_LINE_CHARS,
         max_event_chars: int = DEFAULT_MAX_EVENT_CHARS,
+        clock: Clock = SYSTEM_CLOCK,
     ) -> None:
         self._url = url
+        self._clock = clock
         self._method = method
         self._body = body
         # The caller's headers may override Accept, but not by accident.
@@ -167,7 +170,7 @@ class EventSourceClient:
                     return
 
                 self._set_state(ReadyState.CONNECTING)
-                if self._stop.wait(self._reconnect_delay(state)):
+                if self._clock.stopped_within(self._stop, self._reconnect_delay(state)):
                     return
         except BaseException as error:
             # The loop is over either way, and a state left at OPEN would have callers believing

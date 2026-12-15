@@ -741,7 +741,7 @@ class TestAClientThatSendsNoTelemetry:
         assert logger.messages("warning") == []
         assert logger.messages("error") == []
 
-    def test_logs_no_warning_for_an_event_tracked_after_configdirector_refused_the_sdk_key(
+    def test_logs_no_warning_for_an_event_tracked_while_telemetry_is_paused_after_a_rejected_report(
         self,
         client: _ConfigDirectorClient,
         reporting: ReportingTelemetry,

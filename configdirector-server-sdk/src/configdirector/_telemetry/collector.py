@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import random
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from enum import Enum, auto
 from typing import Protocol
 
+from .._clock import SYSTEM_CLOCK, Clock
 from .._http import HttpClient
+from .._transport.retry_of_a_failed_request import (
+    RejectedTelemetryReport,
+    telemetry_pause_after_a_rejected_report,
+    wait_in_words,
+)
 from .._version import SdkIdentity
 from ..types import ConfigDirectorLogger, ConfigType, ConfigValue, Context, EvaluationReason
 from .context_size_limits import first_size_limit_passed_by
@@ -21,7 +29,17 @@ from .queue import (
     aggregate,
 )
 from .reported_context import reported_context_of
-from .reporter import EventReport, EventReporter, HttpEventReporter
+from .reporter import (
+    EventReport,
+    EventReporter,
+    HttpEventReporter,
+    NothingToReport,
+    ReportAccepted,
+    ReportFailedAnotherWay,
+    ReportRejected,
+    TelemetryReportOutcome,
+    TelemetryUrlUnusable,
+)
 from .tracked_events import TRACKED_EVENT_WARNING_MESSAGES, TrackedEventAdmission
 
 __all__ = [
@@ -65,6 +83,46 @@ class TelemetryCollectorOptions:
     initial_flush_delay: float = _INITIAL_FLUSH_DELAY
     # Supplied by tests; in production the collector builds its own HTTP reporter.
     reporter: EventReporter | None = field(default=None, compare=False)
+    clock: Clock = field(default=SYSTEM_CLOCK, compare=False)
+    random_fraction: Callable[[], float] = field(default=random.random, compare=False)
+
+
+class _CollectionState(Enum):
+    COLLECTING = auto()
+    PAUSED_AFTER_A_REJECTED_REPORT = auto()
+    ENDED_BY_AN_UNUSABLE_URL = auto()
+    CLOSED = auto()
+
+
+@dataclass(frozen=True, slots=True)
+class _FlushAfter:
+    seconds: float
+
+
+@dataclass(frozen=True, slots=True)
+class _CollectAgainAfter:
+    seconds: float
+
+
+@dataclass(frozen=True, slots=True)
+class _NoMoreFlushes:
+    pass
+
+
+_NextFlush = _FlushAfter | _CollectAgainAfter | _NoMoreFlushes
+
+
+@dataclass(frozen=True, slots=True)
+class _TelemetryPaused:
+    pause_seconds: float
+
+
+@dataclass(frozen=True, slots=True)
+class _RejectedAfterClose:
+    pass
+
+
+_ConsequenceOfARejectedReport = _TelemetryPaused | _RejectedAfterClose
 
 
 class TelemetryProtocol(Protocol):
@@ -107,9 +165,11 @@ class TelemetryCollector:
             http=options.http,
         )
 
+        self._clock = options.clock
+        self._random_fraction = options.random_fraction
         self._event_queue_limit = options.event_queue_limit
-        self._collecting = True
-        self._closed = False
+        self._state = _CollectionState.COLLECTING
+        self._rejected_reports_in_a_row = 0
         self._begin_with_nothing_collected()
         self._begin_with_unheld_locks()
         self._begin_reporting_on_the_interval()
@@ -162,9 +222,9 @@ class TelemetryCollector:
 
     def record_invalid_context(self, kind_sample: str) -> InvalidContextRecording:
         with self._lock:
-            if self._collecting:
+            if self._state is _CollectionState.COLLECTING:
                 return self._invalid_contexts.record(kind_sample)
-            return self._invalid_contexts_after_stopping.record(kind_sample)
+            return self._invalid_contexts_while_not_collecting.record(kind_sample)
 
     def record_tracked_event(self, admission: TrackedEventAdmission) -> None:
         if not self._is_collecting():
@@ -178,59 +238,114 @@ class TelemetryCollector:
     # Reports everything collected so far without waiting for the next interval, blocking until
     # the request completes. Nothing is sent when there is nothing to report.
     def flush(self) -> None:
+        self._next_flush_after_flushing()
+
+    def _next_flush_after_flushing(self) -> _NextFlush:
         with self._flush_lock:
-            snapshot = self._events.take_snapshot()
-            contexts, dropped_contexts = self._contexts.take_snapshot()
-            report = EventReport(
-                evaluations=aggregate(
-                    [event.compacted() for event in snapshot.events],
-                    snapshot.start_time,
-                    snapshot.end_time,
-                ),
-                dropped_evaluations=snapshot.dropped_count,
-                contexts=contexts,
-                dropped_contexts=dropped_contexts,
-                invalid_contexts=self._invalid_contexts.take_snapshot(),
-                tracked_events=self._tracked_events.take_batch(),
+            return self._next_flush_after(self._outcome_of_reporting_held_telemetry())
+
+    def _outcome_of_reporting_held_telemetry(self) -> TelemetryReportOutcome:
+        snapshot = self._events.take_snapshot()
+        contexts, dropped_contexts = self._contexts.take_snapshot()
+        report = EventReport(
+            evaluations=aggregate(
+                [event.compacted() for event in snapshot.events],
+                snapshot.start_time,
+                snapshot.end_time,
+            ),
+            dropped_evaluations=snapshot.dropped_count,
+            contexts=contexts,
+            dropped_contexts=dropped_contexts,
+            invalid_contexts=self._invalid_contexts.take_snapshot(),
+            tracked_events=self._tracked_events.take_batch(),
+        )
+        if report.is_empty:
+            return NothingToReport()
+
+        try:
+            return self._reporter.report(report)
+        except Exception as error:  # a failed report must not take down the flush thread
+            self._logger.warning("[TelemetryCollector] Error reporting telemetry data: %r", error)
+            return ReportFailedAnotherWay()
+
+    def _next_flush_after(self, outcome: TelemetryReportOutcome) -> _NextFlush:
+        match outcome:
+            case ReportAccepted():
+                with self._lock:
+                    self._rejected_reports_in_a_row = 0
+                return _FlushAfter(self._flush_interval)
+            case NothingToReport() | ReportFailedAnotherWay():
+                return _FlushAfter(self._flush_interval)
+            case ReportRejected(status=status):
+                return self._next_flush_after_a_rejected_report(status)
+            case TelemetryUrlUnusable():
+                self._stop_collecting()
+                return _NoMoreFlushes()
+
+    def _next_flush_after_a_rejected_report(self, status: int) -> _NextFlush:
+        match self._consequence_of_a_rejected_report():
+            case _TelemetryPaused(pause_seconds=pause_seconds):
+                self._discard_held_telemetry()
+                self._logger.warning(
+                    "[TelemetryCollector] A telemetry report was rejected with status %s. "
+                    "Telemetry is paused for %s.",
+                    status,
+                    wait_in_words(pause_seconds),
+                )
+                return _CollectAgainAfter(pause_seconds)
+            case _RejectedAfterClose():
+                self._logger.warning(
+                    "[TelemetryCollector] A telemetry report was rejected with status %s.", status
+                )
+                return _NoMoreFlushes()
+
+    def _consequence_of_a_rejected_report(self) -> _ConsequenceOfARejectedReport:
+        with self._lock:
+            if self._state is _CollectionState.CLOSED:
+                return _RejectedAfterClose()
+            pause = telemetry_pause_after_a_rejected_report(
+                RejectedTelemetryReport(
+                    rejected_reports_in_a_row_before=self._rejected_reports_in_a_row,
+                    random_fraction=self._random_fraction(),
+                )
             )
-            if report.is_empty:
-                return
+            self._rejected_reports_in_a_row = pause.rejected_reports_in_a_row
+            self._state = _CollectionState.PAUSED_AFTER_A_REJECTED_REPORT
+            return _TelemetryPaused(pause_seconds=pause.pause_seconds)
 
-            try:
-                response = self._reporter.report(report)
-            except Exception as error:  # a failed report must not take down the flush thread
-                self._logger.warning("[TelemetryCollector] Error reporting telemetry data: %r", error)
+    def _collect_again_after_the_pause(self) -> None:
+        self._discard_held_telemetry()
+        with self._lock:
+            if self._state is not _CollectionState.PAUSED_AFTER_A_REJECTED_REPORT:
                 return
-
-        if response.fatal:
-            self._stop_collecting()
+            self._state = _CollectionState.COLLECTING
+            self._invalid_contexts_while_not_collecting.clear()
 
     # Reports whatever is left and stops collecting. Safe to call more than once.
     def close(self) -> None:
         with self._lock:
-            if self._closed:
-                return
-            self._closed = True
-            was_collecting, self._collecting = self._collecting, False
+            state_before_closing, self._state = self._state, _CollectionState.CLOSED
+        if state_before_closing is _CollectionState.CLOSED:
+            return
 
         self._stop.set()
         # Joining from the flush thread itself would deadlock.
         if self._thread is not threading.current_thread():
             self._thread.join(timeout=_JOIN_TIMEOUT)
 
-        # Nothing left to say to a server that already rejected us.
-        if was_collecting:
+        if state_before_closing is _CollectionState.COLLECTING:
             self.flush()
-        self._events.clear()
-        self._contexts.clear()
-        self._invalid_contexts.clear()
-        self._tracked_events.clear()
+        self._discard_held_telemetry()
 
     def restart_in_forked_process(self) -> None:
-        reported_in_the_parent_process = self._collecting
+        reported_in_the_parent_process = self._state in (
+            _CollectionState.COLLECTING,
+            _CollectionState.PAUSED_AFTER_A_REJECTED_REPORT,
+        )
         self._begin_with_nothing_collected()
         self._begin_with_unheld_locks()
         if reported_in_the_parent_process:
+            self._state = _CollectionState.COLLECTING
             self._begin_reporting_on_the_interval()
 
     def _begin_with_nothing_collected(self) -> None:
@@ -238,7 +353,7 @@ class TelemetryCollector:
         self._events = EventQueue(evaluation_limit)
         self._contexts = ContextRegistry(self._event_queue_limit - evaluation_limit)
         self._invalid_contexts = InvalidContextSubmissions()
-        self._invalid_contexts_after_stopping = InvalidContextSubmissions()
+        self._invalid_contexts_while_not_collecting = InvalidContextSubmissions()
         self._tracked_events = TrackedEventQueue()
 
     def _begin_with_unheld_locks(self) -> None:
@@ -253,29 +368,40 @@ class TelemetryCollector:
         self._thread.start()
 
     def _run(self) -> None:
-        delay = self._initial_flush_delay
-        while not self._stop.wait(delay):
-            self.flush()
-            if not self._is_collecting():
-                return
-            delay = self._flush_interval
+        next_flush: _NextFlush = _FlushAfter(self._initial_flush_delay)
+        while True:
+            match next_flush:
+                case _FlushAfter(seconds=seconds):
+                    if self._clock.stopped_within(self._stop, seconds):
+                        return
+                    next_flush = self._next_flush_after_flushing()
+                case _CollectAgainAfter(seconds=seconds):
+                    if self._clock.stopped_within(self._stop, seconds):
+                        return
+                    self._collect_again_after_the_pause()
+                    next_flush = _FlushAfter(self._flush_interval)
+                case _NoMoreFlushes():
+                    return
 
     def _is_collecting(self) -> bool:
         with self._lock:
-            return self._collecting
+            return self._state is _CollectionState.COLLECTING
 
     def _stop_collecting(self) -> None:
         with self._lock:
-            if not self._collecting:
+            if self._state is not _CollectionState.COLLECTING:
                 return
-            self._collecting = False
+            self._state = _CollectionState.ENDED_BY_AN_UNUSABLE_URL
 
         self._stop.set()
-        self._events.clear()
-        self._contexts.clear()
-        self._invalid_contexts.clear()
-        self._tracked_events.clear()
+        self._discard_held_telemetry()
         self._logger.warning(
             "[TelemetryCollector] Received a fatal error while reporting telemetry. No longer "
             "collecting events."
         )
+
+    def _discard_held_telemetry(self) -> None:
+        self._events.clear()
+        self._contexts.clear()
+        self._invalid_contexts.clear()
+        self._tracked_events.clear()

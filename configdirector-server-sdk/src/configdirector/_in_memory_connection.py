@@ -19,9 +19,9 @@ from ._telemetry import (
     TrackedEventDropped,
 )
 from ._transport import TransportOptions
-from ._transport.base import fatal_status_error
 from ._validation import validate_config_key
 from .client import _ConfigDirectorClient
+from .errors import ConfigDirectorConnectionError
 from .types import (
     ConfigDirectorClient,
     ConfigDirectorLogger,
@@ -150,7 +150,7 @@ class InMemoryConnection:
         if previous is not None:
             previous.settle("ended")
         if picked_up == "failure":
-            raise self._fatal_error()
+            raise self._simulated_initialization_failure()
         if attempt is not None:
             self._await_held(attempt, timeout)
             return
@@ -163,7 +163,7 @@ class InMemoryConnection:
         if not attempt.settled.wait(timeout):
             self._end(attempt)
         if attempt.outcome == "failed":
-            raise self._fatal_error()
+            raise self._simulated_initialization_failure()
 
     def _end(self, attempt: _HeldAttempt) -> None:
         with self._state_lock:
@@ -179,8 +179,12 @@ class InMemoryConnection:
         if attempt is not None:
             attempt.settle("ended")
 
-    def _fatal_error(self) -> Exception:
-        error = fatal_status_error(_FAILED_STATUS, "the test client failed this initialization")
+    def _simulated_initialization_failure(self) -> Exception:
+        error = ConfigDirectorConnectionError(
+            f"Connection failed with status: {_FAILED_STATUS} (the test client failed this initialization). "
+            "This is an unrecoverable error, retry attempts will be ignored.",
+            _FAILED_STATUS,
+        )
         self._logger.error("[InMemoryConnection] %s", error)
         return error
 

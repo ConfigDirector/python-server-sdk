@@ -67,6 +67,8 @@ class HttpClient:
         # decide whether the failure is worth retrying.
         try:
             return HttpResponse(status=response.status, body=_read_text(response))
+        except HTTPError as error:
+            raise ConfigDirectorConnectionError(f"Connection failed with error: {error}.") from error
         finally:
             response.release_conn()
 

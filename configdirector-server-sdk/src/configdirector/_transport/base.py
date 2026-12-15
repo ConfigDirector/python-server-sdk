@@ -10,7 +10,6 @@ from urllib.parse import urljoin
 from .._bundle import ConfigBundle
 from .._http import HttpClient
 from .._version import SdkIdentity
-from ..errors import ConfigDirectorConnectionError
 from ..types import ConfigDirectorLogger
 
 __all__ = [
@@ -18,8 +17,6 @@ __all__ = [
     "MIN_POLLING_INTERVAL",
     "Transport",
     "TransportOptions",
-    "fatal_status_error",
-    "is_fatal_status",
     "json_body",
     "request_headers",
     "resolve",
@@ -50,9 +47,6 @@ class TransportOptions:
 
 
 class Transport(Protocol):
-    # Blocks until config state has been received, the connection has failed unrecoverably, or
-    # `timeout` seconds have passed — whichever happens first. Raises only on an unrecoverable
-    # failure; a transient one leaves the transport retrying in the background.
     def connect(self, timeout: float) -> None: ...
 
     @property
@@ -71,19 +65,3 @@ def resolve(base_url: str, path: str) -> str:
 
 def json_body(payload: Mapping[str, Any]) -> bytes:
     return json.dumps({key: value for key, value in payload.items() if value is not None}).encode("utf-8")
-
-
-def is_fatal_status(status: int | None) -> bool:
-    # A 4xx means the request itself is wrong — a revoked SDK key, a bad URL — and repeating it
-    # unchanged will only fail the same way. A 429 is the exception: the request is fine, there
-    # were just too many of them, so retrying later is expected to succeed.
-    return status is not None and 400 <= status < 500 and status != 429
-
-
-def fatal_status_error(status: int | None, detail: str | None = None) -> ConfigDirectorConnectionError:
-    headline = f"Connection failed with status: {status if status is not None else 'unknown'}"
-    body = f" ({detail.strip()})" if detail and detail.strip() else ""
-    return ConfigDirectorConnectionError(
-        f"{headline}{body}. This is an unrecoverable error, retry attempts will be ignored.",
-        status,
-    )

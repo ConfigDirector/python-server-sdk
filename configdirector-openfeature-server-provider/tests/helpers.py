@@ -181,6 +181,35 @@ class ForkedProcess:
             os.waitpid(self._process_id, 0)
 
 
+class ControlledClock:
+    def __init__(self) -> None:
+        self._time_passed = threading.Condition()
+        self._now_milliseconds = 0
+        self.requested_waits: list[float] = []
+
+    def stopped_within(self, stop: threading.Event, seconds: float) -> bool:
+        with self._time_passed:
+            deadline_milliseconds = self._now_milliseconds + round(seconds * 1_000)
+            self.requested_waits.append(seconds)
+            while self._now_milliseconds < deadline_milliseconds and not stop.is_set():
+                self._time_passed.wait(0.002)
+            return stop.is_set()
+
+    def advance(self, seconds: float) -> None:
+        with self._time_passed:
+            self._now_milliseconds += round(seconds * 1_000)
+            self._time_passed.notify_all()
+
+    def wait_until_asked_to_wait(self, times: int) -> None:
+        deadline = time.monotonic() + 5.0
+        while len(self.requested_waits) != times and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+
+def random_fraction_of_the_shortest_wait() -> float:
+    return 0.0
+
+
 def wait_for(condition: Callable[[], bool], timeout: float = 5.0) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:

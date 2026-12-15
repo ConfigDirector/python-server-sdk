@@ -295,10 +295,9 @@ class ConnectionOptions:
             ``"polling"``. Defaults to 5 minutes (300 seconds) when omitted. The minimum is 60
             seconds. A value below the minimum is raised to the minimum and a warning is logged.
         timeout: The timeout **in seconds** applied to initialization. When streaming is
-            enabled, initialization may still succeed after the timeout elapses as long as no
-            unrecoverable error (such as an invalid SDK key) is encountered. When streaming is
-            disabled, a timed-out initialization is not retried. Defaults to 3 seconds. Not used
-            when ``mode`` is ``"offline"``.
+            enabled, initialization may still succeed after the timeout elapses, because the
+            client keeps retrying. When streaming is disabled, a timed-out initialization is not
+            retried. Defaults to 3 seconds. Not used when ``mode`` is ``"offline"``.
         url: The base URL of the ConfigDirector SDK server. Only needed when routing through a
             proxy; refer to the docs on configuring a proxy for the server SDK. Not used when
             ``mode`` is ``"offline"``.
@@ -496,9 +495,11 @@ class ConfigDirectorClient(Protocol):
         :meth:`get_value` or :meth:`watch`.
 
         If the connection fails or is interrupted by a transient error (network error, internal
-        server error, and so on) the client keeps trying to connect. If it fails with a
-        persistent error, such as an invalid SDK key, the client stops retrying and the error is
-        logged.
+        server error, and so on) the client keeps trying to connect. If ConfigDirector rejects a
+        streaming connection or a poll (a 4xx answer other than 429, like a 401 for an SDK key it
+        does not accept), this returns at once, the error is logged and the client keeps retrying
+        with longer waits, from about a minute up to an hour. In polling mode the next poll waits
+        the longer of the polling interval and that wait.
 
         This does not raise on connection failure — check :attr:`is_ready` to find out whether
         config state was actually received.

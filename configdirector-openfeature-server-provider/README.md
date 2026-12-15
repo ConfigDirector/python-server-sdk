@@ -25,7 +25,7 @@ client = api.get_client()
 new_checkout = client.get_boolean_value("new-checkout", False)
 ```
 
-`set_provider_and_wait` waits up to the connection timeout, 3 seconds by default, for config to arrive. If none arrives in time, or ConfigDirector rejects the server SDK key, it raises `openfeature.exception.ProviderNotReadyError` and OpenFeature reports the `ERROR` status. Evaluations then return their in-code default values with `PROVIDER_NOT_READY`. After a timeout the provider keeps connecting, and OpenFeature reports `READY` once config arrives.
+`set_provider_and_wait` waits up to the connection timeout, 3 seconds by default, for config to arrive. If none arrives in time, or ConfigDirector rejects the server SDK key, it raises `openfeature.exception.ProviderNotReadyError` and OpenFeature reports the `ERROR` status. Evaluations then return their in-code default values with `PROVIDER_NOT_READY`. The provider keeps connecting, and OpenFeature reports `READY` once config arrives. After a rejected key it retries with longer waits, from about a minute up to an hour.
 
 To start without waiting for ConfigDirector, call `api.set_provider` instead, which initializes the provider in the background, or catch the error:
 

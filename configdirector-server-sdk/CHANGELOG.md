@@ -22,6 +22,40 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   more than 256 characters or whose traits are more than 64 KB of JSON: the config is still evaluated
   with the context, and the report counts an invalid context submission with the reason, as
   ConfigDirector counted it on arrival until now.
+- A streaming connection or a poll that ConfigDirector rejects, meaning it answers with a 4xx status
+  other than 429 such as a 401 for a server SDK key it does not accept or a 404, no longer ends the
+  connection for the life of the client. The client now keeps retrying on a rejection schedule whose
+  steps are 1, 2, 4, 8, 16 and 32 minutes, then 60 minutes every time, counted by the rejections in a
+  row, and it starts over at the first step once a connection or a poll succeeds. In polling mode the
+  next poll after a rejected one waits the longer of the polling interval and the rejection wait, and
+  polling returns to its interval once a poll is accepted. When a retry is accepted the client
+  becomes ready and the `client_ready` handlers run, so an application recovers without a restart
+  once the cause is repaired. A process forked from a client that was rejected now connects again
+  in the forked process, as it does after any other failure.
+- The first rejection in a row is reported as before: `initialize` returns at once with the client
+  not ready and an error is logged. The error message now names the status and the next wait, for
+  example 'Connection failed with status: 401. The client will try again in 45 seconds.', where it
+  said the error was unrecoverable. In polling mode the message still carries ConfigDirector's answer
+  in parentheses. Each later rejection in a row logs one warning naming the next wait; a rejection
+  that follows a successful connection is reported in full again. Calling `initialize` again tries at
+  once, and a rejection of that attempt is reported in full and counts as the next rejection in a
+  row. The warning logged when a streaming `initialize` times out now reads 'The client will
+  continue to retry.' where it added 'since there were no fatal errors detected'.
+- Every wait before a new streaming connection attempt, after a rejection or after any other
+  failure, is now a random length between half its step and the whole step, so clients that lost
+  their connection together do not all come back together: the first reconnect after a network
+  failure comes after 1 to 2 seconds where it came after exactly 2.
+- A telemetry report that ConfigDirector rejects, meaning it answers with a 4xx status other than 413
+  and 429, no longer ends telemetry for the life of the client. The client now pauses telemetry for
+  the wait of the same schedule, counted by the rejected reports in a row: it discards the telemetry
+  it holds, collects and sends nothing during the pause, then collects again and reports at its next
+  flush. The count starts over once a report is accepted. Evaluations and tracked events during a
+  pause are not reported and are not counted as dropped. Each rejected report logs one warning naming
+  the pause, for example 'A telemetry report was rejected with status 401. Telemetry is paused for 45
+  seconds.' A report rejected while the client is closing logs the warning without a pause. While
+  telemetry is paused, the error for a context with an invalid kind is logged once per kind for the
+  pause, and again after it; it was logged once for the rest of the process after telemetry ended.
+  A process forked while telemetry is paused collects and reports telemetry from the start.
 
 ### Fixed
 
@@ -31,6 +65,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   be reported by its value ID where it was reported as its text before. ConfigDirector then shows
   the value the same way whichever SDK reported it. A value without such characters is reported as
   before.
+- A polling client no longer stops polling for good when a poll fails in a way the SDK did not
+  expect, such as a connection that breaks or times out while ConfigDirector's answer is being read.
+  The client now polls again at its polling interval, as after any other failed poll. When this
+  happens to the first poll, `initialize` now logs a `ConfigDirectorConnectionError` where it logged
+  the network library's own error.
 
 ## [1.9.2] - 2026-11-22
 

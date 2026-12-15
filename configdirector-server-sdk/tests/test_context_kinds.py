@@ -197,7 +197,7 @@ class TestLoggingInvalidKinds:
 
         assert logger.messages("error") == [INVALID_KIND_MESSAGE.format("É" * 128)]
 
-    def test_after_a_fatal_telemetry_response_each_invalid_kind_is_logged_once(
+    def test_while_telemetry_is_paused_after_a_rejected_report_each_invalid_kind_is_logged_once(
         self,
         client: _ConfigDirectorClient,
         reporting: ReportingTelemetry,
@@ -365,7 +365,7 @@ class TestReportingInvalidKinds:
         assert http.payload["discreteEvents"]["capturedContexts"] == []
         assert "contextId" not in http.payload["aggregatedEvents"]["evaluatedConfig"][0]["event"]
 
-    def test_stops_reporting_invalid_kinds_once_telemetry_stops(
+    def test_reports_no_invalid_kind_submitted_while_telemetry_is_paused_after_a_rejected_report(
         self, client: _ConfigDirectorClient, reporting: ReportingTelemetry, http: StubHttp
     ) -> None:
         http.status = 401

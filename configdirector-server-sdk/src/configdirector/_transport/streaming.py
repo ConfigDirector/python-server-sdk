@@ -1,19 +1,24 @@
 from __future__ import annotations
 
 import os
+import random
 import threading
 import uuid
+from collections.abc import Callable
 
 from .._bundle import NotAConfigBundleError, parse_bundle
+from .._clock import SYSTEM_CLOCK, Clock
 from .._eventsource import EventSourceClient, EventSourceMessage, ReadyState, ReconnectionState
 from ..errors import ConfigDirectorConnectionError
-from .base import (
-    TransportOptions,
-    fatal_status_error,
-    is_fatal_status,
-    json_body,
-    request_headers,
-    resolve,
+from .base import TransportOptions, json_body, request_headers, resolve
+from .retry_of_a_failed_request import (
+    AnotherFailure,
+    FailedRequest,
+    RejectionLoggedAsAWarning,
+    RejectionReportedInFull,
+    is_rejection_status,
+    retry_of_a_failed_request,
+    wait_in_words,
 )
 
 __all__ = ["StreamingTransport"]
@@ -27,9 +32,6 @@ _HEARTBEAT_INTERVAL = 90.0
 
 # How long close() waits for a heartbeat already in flight to return.
 _HEARTBEAT_JOIN_TIMEOUT = 5.0
-
-# 2^9 = 512 seconds, which caps the backoff just under 10 minutes.
-_MAX_BACKOFF_EXPONENT = 9
 
 # Past this many attempts a reconnect is no longer routine and deserves a louder log level.
 _QUIET_ATTEMPTS = 5
@@ -48,6 +50,8 @@ class StreamingTransport:
         options: TransportOptions,
         read_timeout: float | None = _READ_TIMEOUT,
         heartbeat_interval: float = _HEARTBEAT_INTERVAL,
+        clock: Clock = SYSTEM_CLOCK,
+        random_fraction: Callable[[], float] = random.random,
     ) -> None:
         self._options = options
         self._logger = options.logger
@@ -58,9 +62,13 @@ class StreamingTransport:
         self._read_timeout = read_timeout
         # Injectable for the same reason; the public API offers no way to change it.
         self._heartbeat_interval = heartbeat_interval
+        self._clock = clock
+        self._random_fraction = random_fraction
         self._client: EventSourceClient | None = None
         self._settled = threading.Event()
-        self._fatal_error: ConfigDirectorConnectionError | None = None
+        self._rejection_reported_in_full: ConfigDirectorConnectionError | None = None
+        self._rejections_in_a_row = 0
+        self._application_asked_for_the_request = False
         self._session_id: str | None = None
         self._heartbeat_stop = threading.Event()
         self._heartbeat_stop.set()
@@ -68,27 +76,25 @@ class StreamingTransport:
 
     def connect(self, timeout: float) -> None:
         self.close()
-        self._open_stream()
+        self._open_stream(application_asked_for_the_first_request=True)
 
         # Returning on the timeout is not a failure: the stream keeps retrying in the
         # background, and the client reports itself unready until config state arrives.
         self._settled.wait(timeout)
-        if self._fatal_error is not None:
-            raise self._fatal_error
+        rejection = self._rejection_reported_in_full
+        if rejection is not None:
+            raise rejection
 
     def restart_in_forked_process(self) -> None:
-        if not self._holds_a_stream:
+        if self._client is None:
             return
         self._logger.debug("Restarting the connection in forked process %d", os.getpid())
-        self._open_stream()
+        self._open_stream(application_asked_for_the_first_request=False)
 
-    @property
-    def _holds_a_stream(self) -> bool:
-        return self._client is not None and self._fatal_error is None
-
-    def _open_stream(self) -> None:
+    def _open_stream(self, application_asked_for_the_first_request: bool) -> None:
         self._settled = threading.Event()
-        self._fatal_error = None
+        self._rejection_reported_in_full = None
+        self._application_asked_for_the_request = application_asked_for_the_first_request
 
         client = EventSourceClient(
             self._url,
@@ -101,8 +107,8 @@ class StreamingTransport:
             on_error=self._on_error,
             on_connect=self._on_connect,
             on_disconnect=self._on_disconnect,
-            should_reconnect=self._should_reconnect,
-            calculate_reconnect_delay=self._reconnect_delay,
+            calculate_reconnect_delay=self._wait_before_retrying_a_failed_attempt,
+            clock=self._clock,
         )
         self._client = client
         client.connect()
@@ -175,6 +181,8 @@ class StreamingTransport:
 
     def _on_connect(self) -> None:
         self._logger.debug("[StreamingTransport] Connected")
+        self._rejections_in_a_row = 0
+        self._application_asked_for_the_request = False
         self._settled.set()
 
     def _on_disconnect(self) -> None:
@@ -199,19 +207,44 @@ class StreamingTransport:
             return
         self._options.on_bundle(bundle)
 
-    def _should_reconnect(self, state: ReconnectionState) -> bool:
-        if not is_fatal_status(state.status):
-            return True
+    def _wait_before_retrying_a_failed_attempt(self, state: ReconnectionState) -> float:
+        retry = retry_of_a_failed_request(
+            FailedRequest(
+                request_rejected=is_rejection_status(state.status),
+                rejections_in_a_row_before=self._rejections_in_a_row,
+                failed_attempts_in_a_row=state.attempt,
+                application_asked_for_the_request=self._application_asked_for_the_request,
+                random_fraction=self._random_fraction(),
+            )
+        )
+        self._rejections_in_a_row = retry.rejections_in_a_row
+        self._application_asked_for_the_request = False
 
-        detail = f"{state.error}" if state.error is not None else None
-        self._fatal_error = fatal_status_error(state.status, detail)
-        self._logger.error("[StreamingTransport] %s", self._fatal_error)
-        # Whoever is still blocked in connect() is waiting for exactly this.
+        match retry:
+            case RejectionReportedInFull():
+                self._report_the_rejection_in_full(state.status, retry.wait_seconds)
+            case RejectionLoggedAsAWarning():
+                self._logger.warning(
+                    "[StreamingTransport] Connection failed with status: %s again. "
+                    "The client will try again in %s.",
+                    state.status,
+                    wait_in_words(retry.wait_seconds),
+                )
+            case AnotherFailure():
+                log = self._logger.info if state.attempt <= _QUIET_ATTEMPTS else self._logger.warning
+                log(
+                    "[StreamingTransport] Scheduling reconnect attempt #%d in %ss.",
+                    state.attempt,
+                    retry.wait_seconds,
+                )
+        return retry.wait_seconds
+
+    def _report_the_rejection_in_full(self, status: int | None, wait_seconds: float) -> None:
+        rejection = ConfigDirectorConnectionError(
+            f"Connection failed with status: {status}. "
+            f"The client will try again in {wait_in_words(wait_seconds)}.",
+            status,
+        )
+        self._rejection_reported_in_full = rejection
+        self._logger.error("[StreamingTransport] %s", rejection)
         self._settled.set()
-        return False
-
-    def _reconnect_delay(self, state: ReconnectionState) -> float:
-        delay = float(2 ** min(state.attempt, _MAX_BACKOFF_EXPONENT))
-        log = self._logger.info if state.attempt <= _QUIET_ATTEMPTS else self._logger.warning
-        log("[StreamingTransport] Scheduling reconnect attempt #%d in %ss.", state.attempt, delay)
-        return delay

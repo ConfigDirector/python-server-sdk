@@ -104,8 +104,9 @@ class ConfigDirectorProvider(AbstractProvider):
     If no config arrives within the connection timeout, or ConfigDirector rejects the server SDK
     key, initialization fails with :class:`~openfeature.exception.ProviderNotReadyError`:
     ``set_provider_and_wait`` raises it, OpenFeature reports the ``ERROR`` status, and evaluations
-    return their in-code default values with the error code ``PROVIDER_NOT_READY``. After a
-    timeout the provider keeps connecting, and OpenFeature reports ``READY`` once config arrives.
+    return their in-code default values with the error code ``PROVIDER_NOT_READY``. The provider
+    keeps connecting, and OpenFeature reports ``READY`` once config arrives. After a rejected key it
+    retries with longer waits, from about a minute up to an hour.
     To start without waiting for ConfigDirector, register the provider with ``set_provider``,
     which initializes it in the background, or catch the error.
 
