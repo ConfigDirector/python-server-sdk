@@ -39,7 +39,7 @@ classifiers = [
 ]
 
 dependencies = [
-  "configdirector-server-sdk>=1.9.2,<2",
+  "configdirector-server-sdk>=1.10.0,<2",
   "openfeature-sdk>=0.10,<1",
 ]
 
