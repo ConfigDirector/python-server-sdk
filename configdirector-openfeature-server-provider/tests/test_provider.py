@@ -575,6 +575,7 @@ class TestLifecycle:
         monkeypatch.setattr(provider_module, "create_wrapped_client", client_whose_stream_waits_on(clock))
         ready = RecordedEvents(ProviderEvent.PROVIDER_READY)
         errors = RecordedEvents(ProviderEvent.PROVIDER_ERROR)
+        changes = RecordedEvents(ProviderEvent.PROVIDER_CONFIGURATION_CHANGED)
         client = api.get_client()
         with contextlib.suppress(ProviderNotReadyError):
             api.set_provider_and_wait(provide(server, mode="streaming"))
@@ -582,11 +583,15 @@ class TestLifecycle:
         server.accepts_the_sdk_key = True
 
         clock.advance(30.0)
-        wait_for(lambda: client.get_provider_status() == ProviderStatus.READY)
+        wait_for(lambda: len(ready) > 0)
+        server.push(config("greeting", "string", "hello again"))
+        wait_for(lambda: len(changes) == 2)
+        details = client.get_string_details("greeting", "default")
 
         assert [event.error_code for event in errors.events] == [ErrorCode.PROVIDER_NOT_READY]
         assert len(ready) == 1
-        assert client.get_string_value("greeting", "default") == "hello"
+        assert client.get_provider_status() == ProviderStatus.READY
+        assert (details.value, details.error_code) == ("hello again", None)
 
     def test_reports_ready_once_when_config_state_arrives_after_a_failed_initialization(
         self, serve: ServerFactory, provide: ProviderFactory
