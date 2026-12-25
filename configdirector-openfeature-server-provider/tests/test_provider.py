@@ -428,6 +428,63 @@ class TestVariations:
         ]
 
 
+class TestPrerequisites:
+    NEW_CHECKOUT_FOR_ANA = config("new-checkout", "boolean", "false", [rule("identifier", "ana", "true")])
+
+    def express_pay(self) -> dict[str, Any]:
+        express_pay = config("express-pay", "boolean", "true")
+        express_pay["target"]["prerequisites"] = [
+            {"configId": "cfg-new-checkout", "operator": "is one of", "targetValues": ["true"]}
+        ]
+        express_pay["target"]["prerequisitesNotMetValue"] = "false"
+        express_pay["target"]["prerequisitesNotMetValueId"] = "not-met-value-of-express-pay"
+        return express_pay
+
+    def test_a_context_that_fails_a_prerequisite_resolves_to_the_not_met_value_with_the_reason_default(
+        self, serve: ServerFactory, provide: ProviderFactory
+    ) -> None:
+        api.set_provider_and_wait(provide(serve(self.NEW_CHECKOUT_FOR_ANA, self.express_pay())))
+
+        details = api.get_client().get_boolean_details("express-pay", True, EvaluationContext("cleo"))
+
+        assert (details.value, details.reason, details.variant, details.error_code) == (
+            False,
+            Reason.DEFAULT,
+            "not-met-value-of-express-pay",
+            None,
+        )
+
+    def test_a_context_that_meets_a_prerequisite_resolves_to_the_value_the_targeting_rules_serve(
+        self, serve: ServerFactory, provide: ProviderFactory
+    ) -> None:
+        api.set_provider_and_wait(provide(serve(self.NEW_CHECKOUT_FOR_ANA, self.express_pay())))
+
+        details = api.get_client().get_boolean_details("express-pay", False, EvaluationContext("ana"))
+
+        assert (details.value, details.reason, details.variant, details.error_code) == (
+            True,
+            Reason.TARGETING_MATCH,
+            "default-of-express-pay",
+            None,
+        )
+
+    def test_announces_a_flag_when_an_update_carries_only_its_prerequisite_config(
+        self, serve: ServerFactory, provide: ProviderFactory
+    ) -> None:
+        server = serve(self.NEW_CHECKOUT_FOR_ANA, self.express_pay())
+        changes: list[EventDetails] = []
+        client = api.get_client()
+        client.add_handler(ProviderEvent.PROVIDER_CONFIGURATION_CHANGED, changes.append)
+        api.set_provider_and_wait(provide(server, mode="streaming"))
+        wait_for(lambda: len(changes) == 1)
+
+        server.push(config("new-checkout", "boolean", "true"), kind="delta")
+
+        wait_for(lambda: len(changes) == 2)
+        assert changes[1].flags_changed == ["express-pay", "new-checkout"]
+        assert client.get_boolean_value("express-pay", False, EvaluationContext("cleo")) is True
+
+
 class TestContext:
     def test_targets_by_the_mapped_context(self, serve: ServerFactory, provide: ProviderFactory) -> None:
         server = serve(

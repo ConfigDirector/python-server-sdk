@@ -74,12 +74,13 @@ A context with neither a targeting key nor an `id` attribute skips percentage ro
 |---|---|---|
 | A value was evaluated | `TARGETING_MATCH`, with the variation's name as the `variant` when it has one, otherwise the value's id | |
 | A percentage rollout was skipped because the context has no targeting key or `id` | `DEFAULT`, with the `variant` of the default targeting rule value | |
+| The context does not meet the config's prerequisites | `DEFAULT`, with the `variant` of the not-met value | |
 | The config has no value | `DEFAULT` | |
 | No config has that key | `ERROR` | `FLAG_NOT_FOUND` |
 | The value does not match the requested type | `ERROR` | `TYPE_MISMATCH` |
 | No config state has been received yet | `ERROR` | `PROVIDER_NOT_READY` |
 
-`PROVIDER_READY` fires once, when config first arrives. The provider emits `PROVIDER_CONFIGURATION_CHANGED` whenever configs are updated, with the keys the update carried followed by the keys a full update removed.
+`PROVIDER_READY` fires once, when config first arrives. The provider emits `PROVIDER_CONFIGURATION_CHANGED` whenever configs are updated, with the keys the update carried and the keys of the configs that depend on them, followed by the keys a full update removed.
 
 ## Test your code
 

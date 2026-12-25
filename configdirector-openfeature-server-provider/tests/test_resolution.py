@@ -61,6 +61,22 @@ def test_a_skipped_rollout_without_a_variation_has_the_reason_default_and_the_va
     assert (details.reason, details.variant, details.error_code) == (Reason.DEFAULT, "id-1", None)
 
 
+def test_a_not_met_value_has_the_reason_default_and_the_variation_name_as_its_variant() -> None:
+    named = Variation(id="variation-1", name="control")
+
+    details = to_resolution_details(evaluation("prerequisite-not-met", is_default=False, variation=named))
+
+    assert (details.value, details.reason, details.variant) == ("value", Reason.DEFAULT, "control")
+    assert details.error_code is None
+
+
+def test_a_not_met_value_without_a_variation_has_the_reason_default_and_the_value_id_variant() -> None:
+    details = to_resolution_details(evaluation("prerequisite-not-met", is_default=False))
+
+    assert (details.value, details.reason, details.variant) == ("value", Reason.DEFAULT, "id-1")
+    assert details.error_code is None
+
+
 def test_a_reason_from_a_newer_sdk_with_a_value_from_configdirector_carries_only_the_value() -> None:
     details = to_resolution_details(
         evaluation("a-reason-from-a-newer-sdk", is_default=False)  # type: ignore[arg-type]

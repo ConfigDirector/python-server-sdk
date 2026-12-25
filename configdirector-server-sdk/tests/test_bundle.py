@@ -15,6 +15,7 @@ from configdirector._evaluation import (
     EvaluationContext,
     NumericTypeConstraints,
     PercentageRule,
+    Prerequisite,
     Segment,
     SegmentCondition,
 )
@@ -747,6 +748,61 @@ class TestSegments:
         rule = self.rule_for_members_of("segment-1")
         rule["conditions"][0]["kind"] = "made-up"
         payload = wire_bundle(wire_config(target={"defaultValue": "hello", "rules": [rule]}))
+
+        bundle = parse_bundle(payload, logger)
+
+        assert bundle.configs == {}
+        assert bundle.unreadable_keys == ["greeting"]
+
+
+class TestPrerequisiteParsing:
+    PREREQUISITE_CONFIG_ID = "11111111-1111-4111-8111-111111111111"
+
+    def config_requiring(self, prerequisite: dict[str, Any]) -> dict[str, Any]:
+        return wire_config(
+            target={
+                "defaultValue": "hello",
+                "rules": [],
+                "prerequisites": [prerequisite],
+                "prerequisitesNotMetValue": "goodbye",
+                "prerequisitesNotMetValueId": "value-id-goodbye",
+                "prerequisitesNotMetVariationId": "variation-id-goodbye",
+            }
+        )
+
+    def test_reads_the_prerequisites_and_the_not_met_value(self, logger: RecordingLogger) -> None:
+        payload = wire_bundle(
+            self.config_requiring(
+                {
+                    "configId": self.PREREQUISITE_CONFIG_ID,
+                    "operator": "is NOT one of",
+                    "targetValues": ["true", "false"],
+                }
+            )
+        )
+
+        target = parse_bundle(payload, logger).configs["greeting"].target
+
+        assert target.prerequisites == [
+            Prerequisite(
+                config_id=self.PREREQUISITE_CONFIG_ID,
+                operator="is NOT one of",
+                target_values=["true", "false"],
+            )
+        ]
+        assert target.prerequisites_not_met_value == "goodbye"
+        assert target.prerequisites_not_met_value_id == "value-id-goodbye"
+        assert target.prerequisites_not_met_variation_id == "variation-id-goodbye"
+
+    def test_a_config_without_the_prerequisites_field_has_none(self, logger: RecordingLogger) -> None:
+        target = parse_bundle(wire_bundle(wire_config()), logger).configs["greeting"].target
+
+        assert target.prerequisites == []
+
+    def test_a_prerequisite_that_names_no_config_makes_the_config_unreadable(
+        self, logger: RecordingLogger
+    ) -> None:
+        payload = wire_bundle(self.config_requiring({"operator": "is one of", "targetValues": ["true"]}))
 
         bundle = parse_bundle(payload, logger)
 

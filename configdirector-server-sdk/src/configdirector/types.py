@@ -65,6 +65,7 @@ application gives it without connecting."""
 EvaluationReason = Literal[
     "found-match",
     "rollout-skipped-no-identifier",
+    "prerequisite-not-met",
     "config-state-missing",
     "client-not-ready",
     "type-mismatch",
@@ -77,9 +78,10 @@ EvaluationReason = Literal[
 
 ``"found-match"`` returns a value from ConfigDirector. ``"rollout-skipped-no-identifier"`` returns
 the default targeting rule value: the SDK skipped a percentage rollout because the context has no
-``id`` to place it in a share. ``"value-missing"`` returns the in-code default value because the
-config has no value. Every other reason returns the in-code default value because of an error: the
-config does not exist (``"config-state-missing"``), no values have arrived yet
+``id`` to place it in a share. ``"prerequisite-not-met"`` returns the not-met value because the
+context does not meet the config's prerequisites. ``"value-missing"`` returns the in-code default
+value because the config has no value. Every other reason returns the in-code default value because
+of an error: the config does not exist (``"config-state-missing"``), no values have arrived yet
 (``"client-not-ready"``), or the value cannot be read as the type of the in-code default value
 (``"type-mismatch"``, ``"invalid-number"``, ``"invalid-json"``, ``"invalid-boolean"``)."""
 
@@ -362,8 +364,9 @@ class ConfigsUpdatedEvent:
     """Emitted whenever config definitions are received from the server.
 
     Attributes:
-        keys: The config keys included in the update, and the keys of every config whose
-            targeting rules use a segment the update included, sorted.
+        keys: The config keys included in the update, the keys of every config whose targeting
+            rules use a segment the update included, and the keys of every config that has one of
+            those as a prerequisite, directly or through a chain, sorted.
         removed_keys: The keys a full update no longer included, so the client stopped serving
             them, sorted. Empty when nothing was removed, and always empty for a delta update.
     """
@@ -384,8 +387,8 @@ ClientEvent = Literal["client_ready", "configs_updated", "config_evaluated"]
 
 WatchHandler = Callable[[ConfigValueT], None]
 """A callback invoked with the newly evaluated value whenever an update carries the watched
-config or a segment its targeting rules use, and with the default whenever a full update no
-longer carries it."""
+config, a segment its targeting rules use, or either of those for a config it depends on through its
+prerequisites, and with the default whenever a full update no longer carries it."""
 
 ClientReadyHandler = Callable[[ClientReadyEvent], None]
 """A handler for the ``client_ready`` event."""
@@ -676,8 +679,9 @@ class ConfigDirectorClient(Protocol):
         context: Context | None = None,
     ) -> Subscription:
         """Call ``callback`` with the newly evaluated value whenever an update carries
-        ``config_key`` or a segment its targeting rules use, and with ``default`` whenever a full
-        update no longer carries it.
+        ``config_key``, a segment its targeting rules use, or either of those for a config it
+        depends on through its prerequisites, and with ``default`` whenever a full update no longer
+        carries it.
 
         The callback runs on the SDK's background connection thread rather than the thread that
         registered it, so it should be quick and thread-safe. An exception it raises is logged
@@ -688,7 +692,8 @@ class ConfigDirectorClient(Protocol):
             default: The value passed to the callback when config state is unavailable or the
                 config was removed. Its type also determines the type the config is parsed as.
             callback: Called with the newly evaluated value on every update that carries or
-                removes ``config_key``, or that carries a segment its targeting rules use.
+                removes ``config_key``, or that carries a segment its targeting rules use or
+                either of those for a config it depends on through its prerequisites.
             context: The user's context, used for targeting rule evaluation.
 
         Returns:

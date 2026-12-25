@@ -84,7 +84,9 @@ class ConfigDirectorProvider(AbstractProvider):
     invalid, including any kind that is not a string, the whole context is ignored: the evaluation
     still resolves successfully, to the value for no context, and the SDK logs an error. A context
     with neither a targeting key nor an ``id`` attribute skips percentage rollouts: the flag
-    resolves to the default targeting rule value, with the reason ``DEFAULT``.
+    resolves to the default targeting rule value, with the reason ``DEFAULT``. A context that does
+    not meet a config's prerequisites resolves to the config's not-met value, also with the reason
+    ``DEFAULT``.
 
     Evaluation details carry the variation's name as the ``variant`` when the value served belongs
     to a named variation, and the value's id otherwise.

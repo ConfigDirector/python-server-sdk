@@ -44,12 +44,12 @@ def rule(attribute: str, target_value: str, value: str, trait: str | None = None
     }
 
 
-def bundle(*configs: dict[str, Any]) -> str:
+def bundle(*configs: dict[str, Any], kind: str = "full") -> str:
     return json.dumps(
         {
             "environmentId": "10000000-0000-0000-0000-000000000000",
             "projectId": "20000000-0000-0000-0000-000000000000",
-            "kind": "full",
+            "kind": kind,
             "timestamp": "2024-01-01T00:00:00.000Z",
             "configs": {entry["key"]: entry for entry in configs},
         }
@@ -108,9 +108,9 @@ class FakeConfigDirectorServer:
         host, port = self._httpd.server_address[:2]
         return f"http://{host!s}:{port!s}"
 
-    def push(self, *configs: dict[str, Any]) -> None:
+    def push(self, *configs: dict[str, Any], kind: str = "full") -> None:
         with self._bundle_pushed:
-            self._bundles.append(bundle(*configs))
+            self._bundles.append(bundle(*configs, kind=kind))
             self._bundle_pushed.notify_all()
 
     def requests_to(self, path: str) -> list[Request]:

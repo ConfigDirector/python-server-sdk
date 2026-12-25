@@ -8,6 +8,39 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- Configs can now have prerequisites. A config with prerequisites runs its targeting rules only for
+  a context that meets every one of them: each prerequisite names another config and the values it
+  has to serve that context, or must not serve it. The SDK checks them locally, before any targeting
+  rule. A context that fails a prerequisite is served the config's not-met value: `get_value`,
+  `evaluate`, watchers and `get_all_configs` return it with its value ID and variation, and
+  `evaluate` and the `config_evaluated` event report it with the new reason `prerequisite-not-met`
+  and `is_default=False`. A not-met value that cannot be read as the requested type returns the
+  in-code default value with the reason any other such value gets, for example `type-mismatch`. A
+  prerequisite is also not met when its config is not among the configs the SDK was sent, or when
+  checking it would evaluate a sixth config of a chain of prerequisites.
+
+  Checking a prerequisite is not an evaluation of the config it names: no `config_evaluated` event
+  is emitted for that config, and ConfigDirector counts no evaluation of it. The evaluation
+  ConfigDirector receives for the config that was read carries the not-met value and the reason, and
+  no percentage rollout or share.
+
+  ConfigDirector sends a config's prerequisites only to SDK versions that evaluate them. An earlier
+  version is sent the config with no targeting rules and the not-met value as its default targeting
+  rule value, so it serves every context the not-met value: upgrading is what makes the config's
+  targeting rules apply to the contexts that meet its prerequisites.
+- `EvaluationReason` gains `prerequisite-not-met`: code that handles every reason exhaustively needs
+  a case for it.
+
+### Changed
+
+- A change to a config now reaches the watchers of the configs that depend on it. When an update
+  from the server carries a config, the watchers of every config that has it as a prerequisite,
+  directly or through a chain, are called with the newly evaluated value, and
+  `ConfigsUpdatedEvent.keys` lists those configs beside the configs the update included. The same
+  holds when an update carries a segment that the targeting rules of a prerequisite config use.
+
 ## [1.10.0] - 2026-12-15
 
 ### Changed

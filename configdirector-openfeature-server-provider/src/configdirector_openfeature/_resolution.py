@@ -13,7 +13,7 @@ def to_resolution_details(evaluation: ConfigEvaluation) -> FlagResolutionDetails
         return FlagResolutionDetails(
             value=value, variant=_variant_of(evaluation), reason=Reason.TARGETING_MATCH
         )
-    if evaluation.reason == "rollout-skipped-no-identifier":
+    if evaluation.reason in ("rollout-skipped-no-identifier", "prerequisite-not-met"):
         return FlagResolutionDetails(value=value, variant=_variant_of(evaluation), reason=Reason.DEFAULT)
     if evaluation.reason == "value-missing":
         return FlagResolutionDetails(value=value, reason=Reason.DEFAULT)

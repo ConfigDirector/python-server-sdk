@@ -13,9 +13,11 @@ from .types import (
     Condition,
     ConditionalRule,
     Config,
+    ConfigsById,
     EvaluationContext,
     Percentage,
     PercentageRule,
+    Prerequisite,
     Rule,
     SegmentCondition,
     Segments,
@@ -26,7 +28,10 @@ __all__ = ["ConfigEvaluator"]
 # Rules without an explicit order evaluate last, in the order the server sent them.
 _LAST = float("inf")
 
-_ServingReason = Literal["found-match", "rollout-skipped-no-identifier"]
+_LONGEST_PREREQUISITE_CHAIN = 5
+_FIRST_CHAIN_POSITION = 1
+
+_ServingReason = Literal["found-match", "rollout-skipped-no-identifier", "prerequisite-not-met"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,15 +74,36 @@ class ConfigEvaluator:
         config: Config,
         context: EvaluationContext | None = None,
         segments: Segments | None = None,
+        configs_by_id: ConfigsById | None = None,
     ) -> ConfigState:
-        return self.evaluate_with_reason(config, context, segments).state
+        return self.evaluate_with_reason(config, context, segments, configs_by_id).state
 
     def evaluate_with_reason(
         self,
         config: Config,
         context: EvaluationContext | None = None,
         segments: Segments | None = None,
+        configs_by_id: ConfigsById | None = None,
     ) -> _ServedConfig:
+        return self._evaluate_at_chain_position(
+            config, context, segments, configs_by_id or {}, _FIRST_CHAIN_POSITION
+        )
+
+    def _evaluate_at_chain_position(
+        self,
+        config: Config,
+        context: EvaluationContext | None,
+        segments: Segments | None,
+        configs_by_id: ConfigsById,
+        chain_position: int,
+    ) -> _ServedConfig:
+        every_prerequisite_is_met = all(
+            self._prerequisite_is_met(prerequisite, context, segments, configs_by_id, chain_position)
+            for prerequisite in config.target.prerequisites
+        )
+        if not every_prerequisite_is_met:
+            return _served_config(config, _not_met_value(config), "prerequisite-not-met")
+
         rules = sorted(
             config.target.rules,
             key=lambda rule: _LAST if rule.order is None else rule.order,
@@ -94,6 +120,23 @@ class ConfigEvaluator:
 
         reason: _ServingReason = "rollout-skipped-no-identifier" if a_rollout_was_skipped else "found-match"
         return _served_config(config, _default_targeting_rule_value(config), reason)
+
+    def _prerequisite_is_met(
+        self,
+        prerequisite: Prerequisite,
+        context: EvaluationContext | None,
+        segments: Segments | None,
+        configs_by_id: ConfigsById,
+        dependent_config_chain_position: int,
+    ) -> bool:
+        prerequisite_config = configs_by_id.get(prerequisite.config_id)
+        if prerequisite_config is None or dependent_config_chain_position == _LONGEST_PREREQUISITE_CHAIN:
+            return False
+
+        served_config = self._evaluate_at_chain_position(
+            prerequisite_config, context, segments, configs_by_id, dependent_config_chain_position + 1
+        )
+        return _served_value_meets(prerequisite, served_config.state.value)
 
     def _evaluate_rule(
         self, rule: Rule, config: Config, context: EvaluationContext | None, segments: Segments | None
@@ -169,6 +212,25 @@ class ConfigEvaluator:
         if rule.target == "percentage":
             return self._evaluate_percentage(rule, config, context)
         return _NOT_MATCHED
+
+
+def _served_value_meets(prerequisite: Prerequisite, served_value: str | None) -> bool:
+    served_value_is_listed = served_value in prerequisite.target_values
+    match prerequisite.operator.lower():
+        case "is one of":
+            return served_value_is_listed
+        case "is not one of":
+            return not served_value_is_listed
+        case _:
+            return False
+
+
+def _not_met_value(config: Config) -> _ServedValue:
+    return _ServedValue(
+        value=config.target.prerequisites_not_met_value,
+        value_id=config.target.prerequisites_not_met_value_id,
+        variation_id=config.target.prerequisites_not_met_variation_id,
+    )
 
 
 def _default_targeting_rule_value(config: Config) -> _ServedValue:

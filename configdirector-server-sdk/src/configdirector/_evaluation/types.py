@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -16,11 +17,13 @@ __all__ = [
     "ConditionalRule",
     "Config",
     "ConfigVariation",
+    "ConfigsById",
     "EnumTypeConstraints",
     "EvaluationContext",
     "NumericTypeConstraints",
     "Percentage",
     "PercentageRule",
+    "Prerequisite",
     "Rule",
     "RuleValue",
     "Segment",
@@ -116,11 +119,22 @@ Rule = ConditionalRule | PercentageRule
 
 
 @dataclass(frozen=True, slots=True)
+class Prerequisite:
+    config_id: str
+    operator: str
+    target_values: list[str]
+
+
+@dataclass(frozen=True, slots=True)
 class TargetingRules:
     default_value: str
     rules: list[Rule] = field(default_factory=list)
     default_value_id: str | None = None
     default_variation_id: str | None = None
+    prerequisites: list[Prerequisite] = field(default_factory=list)
+    prerequisites_not_met_value: str = ""
+    prerequisites_not_met_value_id: str | None = None
+    prerequisites_not_met_variation_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,6 +164,9 @@ class Config:
     target: TargetingRules
     variations: list[ConfigVariation] = field(default_factory=list)
     type_constraints: NumericTypeConstraints | EnumTypeConstraints | None = None
+
+
+ConfigsById = Mapping[str, Config]
 
 
 @dataclass(frozen=True, slots=True)

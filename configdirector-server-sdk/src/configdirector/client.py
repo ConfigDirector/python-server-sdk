@@ -21,6 +21,7 @@ from ._evaluation import (
     ConditionalRule,
     Config,
     ConfigEvaluator,
+    ConfigsById,
     EvaluationContext,
     SegmentCondition,
     Segments,
@@ -153,6 +154,7 @@ class _ConfigDirectorClient(ConfigDirectorClient):
         self._ready = False
         self._closed = False
         self._configs: dict[str, Config] | None = None
+        self._configs_by_id: ConfigsById = {}
         self._segments: Segments = {}
         self._watchers: dict[str, list[_Watcher]] = {}
         self._event_handlers: dict[str, list[Callable[[Any], None]]] = {name: [] for name in _EVENT_NAMES}
@@ -326,10 +328,15 @@ class _ConfigDirectorClient(ConfigDirectorClient):
                 configs = previous
                 configs.update(bundle.configs)
                 self._segments = {**self._segments, **bundle.segments}
+            self._configs_by_id = {definition.id: definition for definition in configs.values()}
             segments = self._segments
-            updated_keys = set(bundle.configs) | {
+            configs_by_id = self._configs_by_id
+            keys_using_updated_segments = {
                 key for key, definition in configs.items() if _uses_any_segment(definition, bundle.segments)
             }
+            updated_keys = _with_dependent_config_keys(
+                set(bundle.configs) | keys_using_updated_segments, configs
+            )
 
             first_bundle = not self._ready
             self._ready = True
@@ -351,7 +358,7 @@ class _ConfigDirectorClient(ConfigDirectorClient):
             removed_keys,
         )
         self._emit("configs_updated", ConfigsUpdatedEvent(keys=keys, removed_keys=removed_keys))
-        self._notify_watchers(watchers, definitions, segments)
+        self._notify_watchers(watchers, definitions, segments, configs_by_id)
 
         if first_bundle:
             self._ready_event.set()
@@ -363,13 +370,14 @@ class _ConfigDirectorClient(ConfigDirectorClient):
         watchers: dict[str, list[_Watcher]],
         definitions: dict[str, Config | None],
         segments: Segments,
+        configs_by_id: ConfigsById,
     ) -> None:
         for config_key, entries in watchers.items():
             definition = definitions[config_key]
             for watcher in entries:
                 try:
                     evaluation = self._evaluate_definition(
-                        config_key, definition, watcher.default, watcher.context, segments
+                        config_key, definition, watcher.default, watcher.context, segments, configs_by_id
                     )
                     watcher.handler(evaluation.value)
                 except Exception as error:
@@ -412,8 +420,9 @@ class _ConfigDirectorClient(ConfigDirectorClient):
         with self._lock:
             definition = self._configs.get(config_key) if self._configs is not None else None
             segments = self._segments
+            configs_by_id = self._configs_by_id
 
-        return self._evaluate_definition(config_key, definition, default, context, segments)
+        return self._evaluate_definition(config_key, definition, default, context, segments, configs_by_id)
 
     def _evaluate_definition(
         self,
@@ -422,6 +431,7 @@ class _ConfigDirectorClient(ConfigDirectorClient):
         default: ConfigValue,
         supplied_context: Context | None,
         segments: Segments,
+        configs_by_id: ConfigsById,
     ) -> ConfigEvaluation:
         context = self._context_to_evaluate(supplied_context)
         if definition is None:
@@ -451,7 +461,7 @@ class _ConfigDirectorClient(ConfigDirectorClient):
             return in_code_default_evaluation
 
         served_config = self._evaluator.evaluate_with_reason(
-            definition, EvaluationContext(context=context, metadata=self._metadata), segments
+            definition, EvaluationContext(context=context, metadata=self._metadata), segments, configs_by_id
         )
         result = parse_config_value(served_config.state, default)
         reason = result.reason if result.used_default else served_config.reason
@@ -523,10 +533,11 @@ class _ConfigDirectorClient(ConfigDirectorClient):
                 requested = set(config_keys)
                 definitions = {key: config for key, config in self._configs.items() if key in requested}
             segments = self._segments
+            configs_by_id = self._configs_by_id
 
         evaluation_context = EvaluationContext(context=context_to_evaluate, metadata=self._metadata)
         return {
-            key: self._evaluator.evaluate(config, evaluation_context, segments)
+            key: self._evaluator.evaluate(config, evaluation_context, segments, configs_by_id)
             for key, config in definitions.items()
         }
 
@@ -786,6 +797,24 @@ def _uses_any_segment(definition: Config, segments: Segments) -> bool:
         if isinstance(rule, ConditionalRule)
         for condition in rule.conditions
     )
+
+
+def _has_prerequisite_on_any_config(definition: Config, config_ids: set[str]) -> bool:
+    return any(prerequisite.config_id in config_ids for prerequisite in definition.target.prerequisites)
+
+
+def _with_dependent_config_keys(updated_keys: set[str], configs: dict[str, Config]) -> set[str]:
+    listed_keys = set(updated_keys)
+    newly_listed_keys = listed_keys & configs.keys()
+    while newly_listed_keys:
+        newly_listed_config_ids = {configs[key].id for key in newly_listed_keys}
+        newly_listed_keys = {
+            key
+            for key, definition in configs.items()
+            if key not in listed_keys and _has_prerequisite_on_any_config(definition, newly_listed_config_ids)
+        }
+        listed_keys |= newly_listed_keys
+    return listed_keys
 
 
 def _validate_default(default: ConfigValue) -> None:

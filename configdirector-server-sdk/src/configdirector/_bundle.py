@@ -15,6 +15,7 @@ from ._evaluation.types import (
     NumericTypeConstraints,
     Percentage,
     PercentageRule,
+    Prerequisite,
     Rule,
     RuleValue,
     Segment,
@@ -95,9 +96,23 @@ def _parse_config(raw: Any) -> Config:
             rules=[_parse_rule(rule) for rule in target.get("rules") or []],
             default_value_id=_optional_string(target.get("defaultValueId")),
             default_variation_id=_optional_string(target.get("defaultVariationId")),
+            prerequisites=[
+                _parse_prerequisite(prerequisite) for prerequisite in target.get("prerequisites") or []
+            ],
+            prerequisites_not_met_value=_as_string(target.get("prerequisitesNotMetValue")),
+            prerequisites_not_met_value_id=_optional_string(target.get("prerequisitesNotMetValueId")),
+            prerequisites_not_met_variation_id=_optional_string(target.get("prerequisitesNotMetVariationId")),
         ),
         variations=[_parse_variation(variation) for variation in raw.get("variations") or []],
         type_constraints=_parse_type_constraints(raw.get("typeConstraints")),
+    )
+
+
+def _parse_prerequisite(raw: Any) -> Prerequisite:
+    return Prerequisite(
+        config_id=str(raw["configId"]),
+        operator=str(raw["operator"]),
+        target_values=[_as_string(value) for value in raw.get("targetValues") or []],
     )
 
 
