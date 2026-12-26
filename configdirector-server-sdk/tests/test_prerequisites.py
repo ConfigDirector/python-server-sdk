@@ -248,6 +248,10 @@ def chain_config_requiring(position: int, *prerequisite_config_positions: int) -
     }
 
 
+def under_its_old_key(config: dict[str, Any]) -> dict[str, Any]:
+    return {**config, "key": f"old-{config['key']}"}
+
+
 def payload(
     kind: BundleKind, *configs: dict[str, Any], segments: dict[str, Any] | None = None
 ) -> ConfigBundle:
@@ -764,3 +768,86 @@ class TestConfigUpdates:
         transports.last.deliver(payload("delta", chain_config_requiring(1, 2)))
 
         assert updates[-1] == ConfigsUpdatedEvent(keys=["chain-1", "chain-2"], removed_keys=[])
+
+    def test_check_a_prerequisite_on_a_renamed_config_against_the_delta_that_carried_only_its_current_key(
+        self, client_holding: ClientHolding, transports: TransportRecorder
+    ) -> None:
+        client = client_holding(
+            payload(
+                "full",
+                chain_config_requiring(1, 2),
+                chain_config_serving(2, "shut"),
+                under_its_old_key(chain_config_serving(2, "shut")),
+            )
+        )
+
+        transports.last.deliver(payload("delta", chain_config_serving(2, "open")))
+
+        assert client.get_value("chain-2", "in-code default") == "open"
+        assert client.get_value("chain-1", "in-code default") == "open"
+
+    def test_keep_checking_a_renamed_prerequisite_configs_newest_definition_after_a_delta_of_another_config(
+        self, client_holding: ClientHolding, transports: TransportRecorder
+    ) -> None:
+        client = client_holding(
+            payload(
+                "full",
+                chain_config_requiring(1, 2),
+                chain_config_serving(2, "shut"),
+                under_its_old_key(chain_config_serving(2, "shut")),
+            )
+        )
+
+        transports.last.deliver(payload("delta", chain_config_serving(2, "open")))
+        transports.last.deliver(payload("delta", chain_config_serving(3, "open")))
+
+        assert client.get_value("chain-1", "in-code default") == "open"
+
+    def test_keep_serving_the_old_key_of_a_renamed_config_after_a_delta_that_carries_only_its_new_key(
+        self, client_holding: ClientHolding, transports: TransportRecorder
+    ) -> None:
+        client = client_holding(
+            payload(
+                "full",
+                under_its_old_key(chain_config_serving(2, "open")),
+            )
+        )
+
+        transports.last.deliver(payload("delta", chain_config_serving(2, "open")))
+
+        assert client.get_value("chain-2", "in-code default") == "open"
+        assert client.get_value("old-chain-2", "in-code default") == "open"
+
+    def test_stop_meeting_a_prerequisite_once_its_configs_key_belongs_to_a_config_with_another_id(
+        self, client_holding: ClientHolding, transports: TransportRecorder
+    ) -> None:
+        client = client_holding(
+            payload(
+                "full",
+                chain_config_requiring(1, 2),
+                chain_config_serving(2, "open"),
+            )
+        )
+
+        transports.last.deliver(
+            payload("delta", {**chain_config_serving(2, "open"), "id": chain_config_id(3)})
+        )
+
+        assert client.get_value("chain-2", "in-code default") == "open"
+        assert client.get_value("chain-1", "in-code default") == "closed"
+
+    def test_keep_checking_a_prerequisite_config_whose_definition_in_a_full_update_cannot_be_read(
+        self, client_holding: ClientHolding, transports: TransportRecorder
+    ) -> None:
+        client = client_holding(
+            payload(
+                "full",
+                chain_config_requiring(1, 2),
+                chain_config_serving(2, "open"),
+            )
+        )
+
+        transports.last.deliver(payload("full", chain_config_requiring(1, 2), {"key": "chain-2"}))
+
+        assert client.get_value("chain-2", "in-code default") == "open"
+        assert client.get_value("chain-1", "in-code default") == "open"

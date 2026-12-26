@@ -328,7 +328,7 @@ class _ConfigDirectorClient(ConfigDirectorClient):
                 configs = previous
                 configs.update(bundle.configs)
                 self._segments = {**self._segments, **bundle.segments}
-            self._configs_by_id = {definition.id: definition for definition in configs.values()}
+            self._configs_by_id = _newest_configs_by_id(self._configs_by_id, configs, bundle.configs)
             segments = self._segments
             configs_by_id = self._configs_by_id
             keys_using_updated_segments = {
@@ -801,6 +801,21 @@ def _uses_any_segment(definition: Config, segments: Segments) -> bool:
 
 def _has_prerequisite_on_any_config(definition: Config, config_ids: set[str]) -> bool:
     return any(prerequisite.config_id in config_ids for prerequisite in definition.target.prerequisites)
+
+
+def _newest_configs_by_id(
+    previous_configs_by_id: ConfigsById,
+    held_configs: Mapping[str, Config],
+    received_configs: Mapping[str, Config],
+) -> ConfigsById:
+    held_config_ids = {definition.id for definition in held_configs.values()}
+    still_held_configs_by_id = {
+        config_id: definition
+        for config_id, definition in previous_configs_by_id.items()
+        if config_id in held_config_ids
+    }
+    received_configs_by_id = {definition.id: definition for definition in received_configs.values()}
+    return {**still_held_configs_by_id, **received_configs_by_id}
 
 
 def _with_dependent_config_keys(updated_keys: set[str], configs: dict[str, Config]) -> set[str]:
