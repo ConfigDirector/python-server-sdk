@@ -851,3 +851,33 @@ class TestConfigUpdates:
 
         assert client.get_value("chain-2", "in-code default") == "open"
         assert client.get_value("chain-1", "in-code default") == "open"
+
+    def test_reach_the_watchers_of_a_dependent_config_when_its_prerequisite_configs_key_goes_to_another_id(
+        self, client: _ConfigDirectorClient, client_holding: ClientHolding, transports: TransportRecorder
+    ) -> None:
+        updates: list[ConfigsUpdatedEvent] = []
+        dependent_config_values: list[str] = []
+        client.on("configs_updated", updates.append)
+        client.watch("chain-1", "in-code default", dependent_config_values.append)
+        client_holding(payload("full", chain_config_requiring(1, 2), chain_config_serving(2, "open")))
+
+        transports.last.deliver(
+            payload("delta", {**chain_config_serving(2, "open"), "id": chain_config_id(3)})
+        )
+
+        assert updates[-1] == ConfigsUpdatedEvent(keys=["chain-1", "chain-2"], removed_keys=[])
+        assert dependent_config_values == ["open", "closed"]
+
+    def test_reach_the_watchers_of_an_unreadable_dependent_config_when_a_full_update_drops_its_prerequisite(
+        self, client: _ConfigDirectorClient, client_holding: ClientHolding, transports: TransportRecorder
+    ) -> None:
+        updates: list[ConfigsUpdatedEvent] = []
+        dependent_config_values: list[str] = []
+        client.on("configs_updated", updates.append)
+        client.watch("chain-1", "in-code default", dependent_config_values.append)
+        client_holding(payload("full", chain_config_requiring(1, 2), chain_config_serving(2, "open")))
+
+        transports.last.deliver(payload("full", {"key": "chain-1"}))
+
+        assert updates[-1] == ConfigsUpdatedEvent(keys=["chain-1"], removed_keys=["chain-2"])
+        assert dependent_config_values == ["open", "closed"]

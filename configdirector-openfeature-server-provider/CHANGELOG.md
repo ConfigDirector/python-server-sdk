@@ -30,8 +30,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `PROVIDER_CONFIGURATION_CHANGED` now lists in `flags_changed` the flags that depend on a config an
   update carried: every config that has it as a prerequisite, directly or through a chain, beside
   the configs the update included. The same holds when an update carries a segment that the
-  targeting rules of a prerequisite config use. The change is in `configdirector-server-sdk`, which
-  this release will require.
+  targeting rules of a prerequisite config use, and when an update gives a prerequisite config's key
+  to another config or no longer includes the prerequisite config. The change is in
+  `configdirector-server-sdk`, which this release will require.
 
 ## [1.9.0] - 2026-12-15
 

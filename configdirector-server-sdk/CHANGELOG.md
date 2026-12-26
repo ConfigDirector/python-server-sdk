@@ -41,7 +41,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   from the server carries a config, the watchers of every config that has it as a prerequisite,
   directly or through a chain, are called with the newly evaluated value, and
   `ConfigsUpdatedEvent.keys` lists those configs beside the configs the update included. The same
-  holds when an update carries a segment that the targeting rules of a prerequisite config use.
+  holds when an update carries a segment that the targeting rules of a prerequisite config use, and
+  when an update gives a prerequisite config's key to another config or no longer includes the
+  prerequisite config.
 
 ## [1.10.0] - 2026-12-15
 

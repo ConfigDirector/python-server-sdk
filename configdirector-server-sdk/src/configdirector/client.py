@@ -325,8 +325,8 @@ class _ConfigDirectorClient(ConfigDirectorClient):
                 self._configs = configs
                 self._segments = dict(bundle.segments)
             else:
-                configs = previous
-                configs.update(bundle.configs)
+                configs = {**previous, **bundle.configs}
+                self._configs = configs
                 self._segments = {**self._segments, **bundle.segments}
             self._configs_by_id = _newest_configs_by_id(self._configs_by_id, configs, bundle.configs)
             segments = self._segments
@@ -335,7 +335,7 @@ class _ConfigDirectorClient(ConfigDirectorClient):
                 key for key, definition in configs.items() if _uses_any_segment(definition, bundle.segments)
             }
             updated_keys = _with_dependent_config_keys(
-                set(bundle.configs) | keys_using_updated_segments, configs
+                set(bundle.configs) | keys_using_updated_segments, configs, previous or {}
             )
 
             first_bundle = not self._ready
@@ -818,17 +818,25 @@ def _newest_configs_by_id(
     return {**still_held_configs_by_id, **received_configs_by_id}
 
 
-def _with_dependent_config_keys(updated_keys: set[str], configs: dict[str, Config]) -> set[str]:
+def _with_dependent_config_keys(
+    updated_keys: set[str], configs: Mapping[str, Config], previous_configs: Mapping[str, Config]
+) -> set[str]:
     listed_keys = set(updated_keys)
-    newly_listed_keys = listed_keys & configs.keys()
-    while newly_listed_keys:
-        newly_listed_config_ids = {configs[key].id for key in newly_listed_keys}
-        newly_listed_keys = {
+    updated_config_ids = {definition.id for key, definition in configs.items() if key in updated_keys}
+    replaced_and_removed_config_ids = {
+        definition.id
+        for key, definition in previous_configs.items()
+        if key in updated_keys or key not in configs
+    }
+    newly_listed_config_ids = updated_config_ids | replaced_and_removed_config_ids
+    while newly_listed_config_ids:
+        dependent_keys = {
             key
             for key, definition in configs.items()
             if key not in listed_keys and _has_prerequisite_on_any_config(definition, newly_listed_config_ids)
         }
-        listed_keys |= newly_listed_keys
+        listed_keys |= dependent_keys
+        newly_listed_config_ids = {configs[key].id for key in dependent_keys}
     return listed_keys
 
 
