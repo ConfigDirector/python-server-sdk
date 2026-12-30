@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-30
+
 ### Added
 
 - Configs can now have prerequisites. A config with prerequisites runs its targeting rules only for
